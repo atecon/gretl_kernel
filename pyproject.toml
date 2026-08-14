@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.5"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gretl_kernel"
+version = "0.1.0"
+description = "A Jupyter kernel for gretl's hansl scripting language"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "BSD-3-Clause" }
+authors = [{ name = "gretl_kernel contributors" }]
+keywords = ["jupyter", "kernel", "gretl", "hansl", "econometrics"]
+classifiers = [
+    "Framework :: Jupyter",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: BSD License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "metakernel>=0.30.0",
+    "ipykernel>=6.0",
+    "jupyter_client>=7.0",
+    "pexpect>=4.8",
+    "ipython>=7.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest", "jupyter_kernel_test"]
+
+[project.urls]
+Homepage = "https://github.com/your-org/gretl_kernel"
+"gretl project" = "https://gretl.sourceforge.net/"
+
+[tool.hatch.build.targets.wheel]
+packages = ["gretl_kernel"]

@@ -1,0 +1,86 @@
+# gretl_kernel
+
+A Jupyter kernel for **hansl**, the scripting language of
+[gretl](https://gretl.sourceforge.net/) (GNU Regression, Econometrics and
+Time-series Library).
+
+It works by driving a single persistent `gretlcli` process, so datasets,
+series, matrices, functions and estimated models all persist across notebook
+cells the way you would expect.
+
+Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
+`ProcessMetaKernel`, the same foundation used by `octave_kernel` and
+`gnuplot_kernel`.
+
+## Requirements
+
+* Python 3.9+
+* A working `gretlcli` on `PATH` (Debian/Ubuntu: `apt install gretl`).
+  Override the location with the `GRETLCLI_EXECUTABLE` environment variable.
+* `gnuplot` on `PATH` if you want inline plots.
+
+## Install
+
+```bash
+pip install gretl_kernel
+python -m gretl_kernel.install        # register the kernelspec
+```
+
+Then pick **gretl (hansl)** from Jupyter's kernel list.
+
+## Features
+
+* Persistent session — state carries across cells.
+* Multi-line hansl blocks (`loop … endloop`, `function … end function`,
+  `if … endif`) work without any extra ceremony, because each cell is submitted
+  as a complete script.
+* hansl errors render as proper Jupyter errors with a meaningful `ename`
+  (`HanslSyntaxError`, `HanslNameError`, `HanslDataError`).
+* Inline plots: `gnuplot`/`plot` output is captured and displayed as PNG/SVG.
+* Tab completion over hansl commands, functions and `$accessors`.
+* `help <command>` inspection via Shift-Tab.
+* All of MetaKernel's built-in magics (`%%file`, `%shell`, `%help`, …).
+
+## How it works (and why it's built this way)
+
+Several details of `gretlcli`'s behaviour make the naive approach break. These
+were determined empirically against gretl 2023c and drive the design:
+
+1. **The prompt is a bare `"? "`, which is unsafe to match on.** On a syntax
+   error `gretlcli` echoes the offending line *prefixed with* `"? "`, and error
+   context lines are prefixed with `"> "`. Using either as a pexpect prompt
+   regex desynchronises the REPL by one command — every subsequent cell then
+   shows the *previous* cell's output. This kernel therefore installs a unique
+   marker string as the prompt via MetaKernel's `prompt_emit_cmd` mechanism.
+
+2. **`set echo off` and `set messages off` are mandatory, not cosmetic.**
+   Without them, `run <script>` echoes every script line prefixed with `"? "`,
+   so an N-line cell emits N prompt-like tokens and desyncs the wrapper.
+
+3. **One cell = one `run <tempfile>` command.** Feeding a multi-line block in
+   line-by-line means tracking `gretlcli`'s `"> "` continuation prompt, which
+   also desyncs. Writing the cell to a temp `.inp` file and issuing a single
+   `run` avoids continuation prompts entirely — and is a natural fit, since
+   Jupyter always submits complete cells.
+
+4. **Errors go to stdout, not stderr,** so error detection cannot rely on the
+   stream split. Instead each generated script ends with a unique sentinel
+   `printf`. gretl aborts a script at the first error, so a missing sentinel
+   means the cell failed. The end-of-output marker is a *separate* top-level
+   command, so it still arrives even when the script aborted — no hangs.
+
+5. **`TERM=dumb`** is set to suppress readline's bracketed-paste escape
+   sequences (`\x1b[?2004h`) from polluting output.
+
+## Known limitations
+
+* `ename` classification is text-based (see point 4 above); gretl offers no
+  machine-readable error channel.
+* No dedicated hansl CodeMirror mode exists, so `octave` is used as the closest
+  approximation for syntax highlighting.
+* Interrupting a long-running estimation relies on `SIGINT` reaching
+  `gretlcli`; behaviour on Windows is untested.
+
+## License
+
+BSD 3-Clause.
