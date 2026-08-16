@@ -61,6 +61,22 @@ HELP_LINKS = [
 # Lines that are pure prompt noise and should never reach the notebook.
 _PROMPT_NOISE = re.compile(r"^[?>]\s*$")
 
+#: hansl commands that plot via gnuplot and accept ``--output=filename``.
+_OUTPUT_OPT_CMDS = {
+    "gnuplot", "boxplot", "gridplot", "hfplot", "kdplot", "panplot",
+    "qqplot", "rmplot", "scatters",
+}
+
+#: hansl commands that plot via gnuplot and accept ``--plot=mode-or-filename``.
+_PLOT_OPT_CMDS = {
+    "freq", "corrgm", "xcorrgm", "pergm", "hurst", "leverage", "fcast",
+}
+
+_PLOT_CMD_RE = re.compile(
+    r"^(" + "|".join(sorted(_OUTPUT_OPT_CMDS | _PLOT_OPT_CMDS)) + r")\b"
+)
+_HAS_OUTPUT_OR_PLOT_OPT_RE = re.compile(r"--(?:output|plot)=")
+
 
 class GretlKernel(ProcessMetaKernel):
     """Jupyter kernel for gretl / hansl."""
@@ -232,10 +248,35 @@ class GretlKernel(ProcessMetaKernel):
             # Send any plot that does not specify its own --output into the
             # per-cell plot directory so we can pick it up afterwards.
             f'set workdir "{plot_dir}"',
-            code,
+            self._autoinject_plot_output(code, plot_dir),
             f'printf "{sentinel}\\n"',
         ]
         return "\n".join(lines) + "\n"
+
+    def _autoinject_plot_output(self, code: str, plot_dir: str) -> str:
+        """Force plot commands lacking an output target to write to a file.
+
+        gretlcli runs without ``-b``/``--batch`` (so state persists across
+        cells), which means gretl's plotting commands take their
+        "interactive" code path and spawn a real, external ``gnuplot
+        -persist`` window whenever the command doesn't already name an
+        output file. Rewriting such commands to add an explicit
+        ``--output=``/``--plot=`` target makes gretl take its file-writing
+        path instead, so the existing plot_dir/_extract_plots pipeline can
+        pick up the result.
+        """
+        counter = 0
+        out_lines = []
+        for line in code.splitlines():
+            stripped = line.lstrip()
+            match = _PLOT_CMD_RE.match(stripped)
+            if match and not _HAS_OUTPUT_OR_PLOT_OPT_RE.search(stripped):
+                counter += 1
+                opt = "output" if match.group(1) in _OUTPUT_OPT_CMDS else "plot"
+                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.png")
+                line = f'{line} --{opt}="{path}"'
+            out_lines.append(line)
+        return "\n".join(out_lines)
 
     def _write_script(self, script: str) -> str:
         fd, path = tempfile.mkstemp(suffix=".inp", prefix="gretl_cell_")

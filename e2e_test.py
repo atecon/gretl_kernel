@@ -146,7 +146,24 @@ def main():
         )
         check("image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
 
-        print("--- 11. no desync after all of the above ---")
+        print("--- 11. bare gnuplot (no --output) -> still displayed inline ---")
+        r = run_cell(
+            kc,
+            "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
+            "gnuplot y x --with-lines",
+        )
+        check("bare gnuplot image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
+
+        print("--- 12. bare freq (no --plot) -> still displayed inline ---")
+        r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x")
+        check("bare freq image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
+
+        print("--- 13. explicit --plot=none suppresses the plot ---")
+        r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x --plot=none")
+        check("no image with --plot=none", len(r["images"]) == 0, f"images={len(r['images'])}")
+        check("no error with --plot=none", not r["errors"], r["errors"])
+
+        print("--- 14. no desync after all of the above ---")
         r = run_cell(kc, "scalar zz = 12345\nprint zz")
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)
