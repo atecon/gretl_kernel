@@ -36,7 +36,15 @@ Then pick **gretl (hansl)** from Jupyter's kernel list.
   as a complete script.
 * hansl errors render as proper Jupyter errors with a meaningful `ename`
   (`HanslSyntaxError`, `HanslNameError`, `HanslDataError`).
-* Inline plots: `gnuplot`/`plot` output is captured and displayed as PNG/SVG.
+* Inline plots: `gnuplot`, `freq`, `boxplot` and other plot-producing commands
+  render as PNG/SVG in the cell output — including bare commands with no
+  `--output=`/`--plot=` of their own, which would otherwise pop up gretl's
+  external gnuplot window.
+* Plot size is configurable via MetaKernel's standard `%plot` magic, e.g.
+  `%plot -w 800 -h 400` or `%plot --format=svg -w 800 -h 400` for lossless
+  vector resizing. gretl itself has no generic way to change a plot's pixel
+  dimensions, so PNG resizing is a notebook display-size hint while SVG is
+  resized for real.
 * Tab completion over hansl commands, functions and `$accessors`.
 * `help <command>` inspection via Shift-Tab.
 * All of MetaKernel's built-in magics (`%%file`, `%shell`, `%help`, …).
@@ -80,6 +88,16 @@ were determined empirically against gretl 2023c and drive the design:
   approximation for syntax highlighting.
 * Interrupting a long-running estimation relies on `SIGINT` reaching
   `gretlcli`; behaviour on Windows is untested.
+
+## Changelog
+
+### Unreleased
+
+* Plots from plot-producing commands with no explicit `--output=`/`--plot=`
+  (e.g. bare `gnuplot y x`, `freq x`) now render inline instead of opening an
+  external gnuplot window.
+* Plot size and format are now configurable via the `%plot` magic (`-w`,
+  `-h`, `--format=svg`).
 
 ## License
 

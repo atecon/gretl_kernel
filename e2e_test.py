@@ -8,7 +8,7 @@ from jupyter_client.manager import KernelManager
 def run_cell(kc, code, timeout=60):
     """Execute code and collect the resulting IOPub messages."""
     msg_id = kc.execute(code)
-    stdout, results, errors, images = [], [], [], []
+    stdout, results, errors, images, image_metadata = [], [], [], [], []
     status = None
 
     # Collect the shell reply.
@@ -37,6 +37,7 @@ def run_cell(kc, code, timeout=60):
             data = content["data"]
             if "image/png" in data or "image/svg+xml" in data:
                 images.append(data)
+                image_metadata.append(content.get("metadata", {}))
             if "text/plain" in data:
                 results.append(data["text/plain"])
         elif mtype == "error":
@@ -50,6 +51,7 @@ def run_cell(kc, code, timeout=60):
         "results": results,
         "errors": errors,
         "images": images,
+        "image_metadata": image_metadata,
     }
 
 
@@ -163,7 +165,39 @@ def main():
         check("no image with --plot=none", len(r["images"]) == 0, f"images={len(r['images'])}")
         check("no error with --plot=none", not r["errors"], r["errors"])
 
-        print("--- 14. no desync after all of the above ---")
+        print("--- 14. %plot -w/-h resizes PNG display size ---")
+        run_cell(kc, "%plot -w 400 -h 300")
+        r = run_cell(
+            kc,
+            "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
+            "gnuplot y x --with-lines",
+        )
+        meta = r["image_metadata"][0].get("image/png", {}) if r["image_metadata"] else {}
+        check("png width=400", meta.get("width") == 400, meta)
+        check("png height=300", meta.get("height") == 300, meta)
+
+        print("--- 15. %plot --format=svg resizes SVG losslessly ---")
+        run_cell(kc, "%plot --format=svg -w 500 -h 350")
+        r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x")
+        check("svg produced", any("image/svg+xml" in d for d in r["images"]), r["images"])
+        svg_text = next(
+            (d["image/svg+xml"] for d in r["images"] if "image/svg+xml" in d), ""
+        )
+        check('svg width="500"', 'width="500"' in svg_text, svg_text[:200])
+        check('svg height="350"', 'height="350"' in svg_text, svg_text[:200])
+
+        print("--- 16. %plot reset -> no forced size, back to png ---")
+        run_cell(kc, "%plot --format=png")
+        r = run_cell(
+            kc,
+            "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
+            'gnuplot y x --output="reset.png"',
+        )
+        meta = r["image_metadata"][0].get("image/png", {}) if r["image_metadata"] else {}
+        check("no width forced after reset", "width" not in meta, meta)
+        check("no height forced after reset", "height" not in meta, meta)
+
+        print("--- 17. no desync after all of the above ---")
         r = run_cell(kc, "scalar zz = 12345\nprint zz")
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)

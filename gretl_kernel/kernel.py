@@ -77,6 +77,11 @@ _PLOT_CMD_RE = re.compile(
 )
 _HAS_OUTPUT_OR_PLOT_OPT_RE = re.compile(r"--(?:output|plot)=")
 
+# Used to rewrite the root <svg> tag's width/height for the %plot magic's
+# -w/-h resizing (gnuplot's svg terminal has no size option of its own).
+_SVG_TAG_RE = re.compile(r"<svg\b[^>]*>")
+_SVG_DIM_RE = re.compile(r'(width|height)="([\d.]+)')
+
 
 class GretlKernel(ProcessMetaKernel):
     """Jupyter kernel for gretl / hansl."""
@@ -265,6 +270,7 @@ class GretlKernel(ProcessMetaKernel):
         path instead, so the existing plot_dir/_extract_plots pipeline can
         pick up the result.
         """
+        ext = "svg" if self.plot_settings.get("format") == "svg" else "png"
         counter = 0
         out_lines = []
         for line in code.splitlines():
@@ -273,7 +279,7 @@ class GretlKernel(ProcessMetaKernel):
             if match and not _HAS_OUTPUT_OR_PLOT_OPT_RE.search(stripped):
                 counter += 1
                 opt = "output" if match.group(1) in _OUTPUT_OPT_CMDS else "plot"
-                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.png")
+                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.{ext}")
                 line = f'{line} --{opt}="{path}"'
             out_lines.append(line)
         return "\n".join(out_lines)
@@ -330,17 +336,68 @@ class GretlKernel(ProcessMetaKernel):
         return ename, evalue
 
     def _extract_plots(self, plot_dir: str) -> list[Any]:
+        width, height = self._plot_dims()
         images: list[Any] = []
         for path in sorted(glob.glob(os.path.join(plot_dir, "*"))):
             low = path.lower()
             try:
                 if low.endswith(".svg"):
-                    images.append(SVG(filename=path))
+                    if width is None and height is None:
+                        images.append(SVG(filename=path))
+                    else:
+                        with open(path, encoding="utf-8") as fh:
+                            text = fh.read()
+                        images.append(SVG(data=self._resize_svg(text, width, height)))
                 elif low.endswith((".png", ".jpg", ".jpeg", ".gif")):
-                    images.append(Image(filename=path))
+                    kwargs: dict[str, int] = {}
+                    if width is not None:
+                        kwargs["width"] = width
+                    if height is not None:
+                        kwargs["height"] = height
+                    images.append(Image(filename=path, **kwargs))
             except Exception as exc:  # noqa: BLE001
                 self.Error(f"Could not display {os.path.basename(path)}: {exc}")
         return images
+
+    def _plot_dims(self) -> tuple[int | None, int | None]:
+        """Read the %plot magic's -w/-h (or -s) settings, ignoring bad input."""
+
+        def coerce(key: str) -> int | None:
+            value = self.plot_settings.get(key)
+            if value is None:
+                return None
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
+        return coerce("width"), coerce("height")
+
+    def _resize_svg(self, text: str, width: int | None, height: int | None) -> str:
+        """Rewrite the root <svg> tag's width/height, preserving aspect ratio
+        when only one dimension is given (mirroring how a plain <img width=…>
+        lets the browser scale height automatically for the PNG case)."""
+        match = _SVG_TAG_RE.search(text)
+        if not match:
+            return text
+        tag = match.group(0)
+        dims = dict(_SVG_DIM_RE.findall(tag))
+        orig_w = float(dims["width"]) if "width" in dims else None
+        orig_h = float(dims["height"]) if "height" in dims else None
+        if width is None and height is not None and orig_w and orig_h:
+            width = round(height * orig_w / orig_h)
+        elif height is None and width is not None and orig_w and orig_h:
+            height = round(width * orig_h / orig_w)
+
+        new_tag = re.sub(r'\s+width="[^"]*"', "", tag)
+        new_tag = re.sub(r'\s+height="[^"]*"', "", new_tag)
+        attrs = ""
+        if width is not None:
+            attrs += f' width="{width}"'
+        if height is not None:
+            attrs += f' height="{height}"'
+        new_tag = new_tag.replace("<svg", f"<svg{attrs}", 1)
+        return text[: match.start()] + new_tag + text[match.end() :]
 
     # ------------------------------------------------------------------
     # Completion and help
