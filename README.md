@@ -40,11 +40,11 @@ Then pick **gretl (hansl)** from Jupyter's kernel list.
   render as PNG/SVG in the cell output — including bare commands with no
   `--output=`/`--plot=` of their own, which would otherwise pop up gretl's
   external gnuplot window.
-* Plot size is configurable via MetaKernel's standard `%plot` magic, e.g.
-  `%plot -w 800 -h 400` or `%plot --format=svg -w 800 -h 400` for lossless
-  vector resizing. gretl itself has no generic way to change a plot's pixel
-  dimensions, so PNG resizing is a notebook display-size hint while SVG is
-  resized for real.
+* Plots default to SVG at 480×300 and are always rendered at their true
+  requested resolution (gnuplot is driven directly with an explicit
+  `size W,H`, not stretched after the fact). Configurable via MetaKernel's
+  standard `%plot` magic, e.g. `%plot -w 800 -h 400` or
+  `%plot --format=png -w 800 -h 400`.
 * Tab completion over hansl commands, functions and `$accessors`.
 * `help <command>` inspection via Shift-Tab.
 
@@ -116,7 +116,11 @@ were determined empirically against gretl 2023c and drive the design:
   (e.g. bare `gnuplot y x`, `freq x`) now render inline instead of opening an
   external gnuplot window.
 * Plot size and format are now configurable via the `%plot` magic (`-w`,
-  `-h`, `--format=svg`).
+  `-h`, `--format=png`/`--format=svg`). Plots default to SVG at 480×300 and
+  are rendered at that exact native resolution via gnuplot directly.
+* Fixed: SVG plots had a fully transparent background (gnuplot's `svg`
+  terminal default), which showed as a dark canvas in dark-themed
+  notebooks; SVG output now gets an opaque white background, matching PNG.
 * Fixed: `%restart` was a silent no-op (the base `restart_kernel()` hook was
   never overridden), which also meant the crash-recovery path for an
   unexpectedly-terminated `gretlcli` process didn't actually start a fresh

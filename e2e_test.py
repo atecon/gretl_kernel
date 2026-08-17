@@ -154,27 +154,42 @@ def main():
         )
         check("image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
 
-        print("--- 11. bare gnuplot (no --output) -> still displayed inline ---")
+        print("--- 11. bare gnuplot (no --output, no %plot yet) -> svg @ 480x300 by default ---")
         r = run_cell(
             kc,
             "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
             "gnuplot y x --with-lines",
         )
         check("bare gnuplot image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
+        svg_text = next(
+            (d["image/svg+xml"] for d in r["images"] if "image/svg+xml" in d), None
+        )
+        check("default format is svg", svg_text is not None, r["images"])
+        svg_text = "".join(svg_text) if isinstance(svg_text, list) else svg_text or ""
+        check(
+            "default size is 480x300",
+            re.search(r'viewBox="0 0 480 300"', svg_text) is not None,
+            svg_text[:300],
+        )
 
-        print("--- 12. bare freq (no --plot) -> still displayed inline ---")
+        print("--- 12. bare freq (no --plot, no %plot yet) -> svg by default ---")
         r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x")
-        check("bare freq image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
+        check(
+            "bare freq is svg by default",
+            any("image/svg+xml" in d for d in r["images"]),
+            r["images"],
+        )
 
         print("--- 13. explicit --plot=none suppresses the plot ---")
         r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x --plot=none")
         check("no image with --plot=none", len(r["images"]) == 0, f"images={len(r['images'])}")
         check("no error with --plot=none", not r["errors"], r["errors"])
 
-        print("--- 14. %plot -w/-h renders PNG at the true native resolution ---")
-        # A deliberately non-aspect-preserving size (default box is 600x480)
+        print("--- 14. %plot --format=png -w/-h renders PNG at the true native resolution ---")
+        # A deliberately non-aspect-preserving size (default box is 480x300)
         # so a metadata-only/stretched fix could not accidentally pass this.
-        run_cell(kc, "%plot -w 400 -h 700")
+        # --format=png is explicit since svg is now the default format.
+        run_cell(kc, "%plot --format=png -w 400 -h 700")
         r = run_cell(
             kc,
             "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
@@ -203,30 +218,52 @@ def main():
             is not None,
             svg_text[:300],
         )
+        check(
+            "sized svg has opaque white background, not transparent",
+            re.search(r'<rect x="0" y="0"[^/]*fill="white"', svg_text) is not None,
+            svg_text[:400],
+        )
 
-        print("--- 16. %plot reset -> no forced size, back to png ---")
+        print("--- 16. plain (non-sized) svg also gets a white background ---")
+        r = run_cell(kc, "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
+                         'gnuplot y x --with-lines --output="plain.svg"')
+        svg_text = next(
+            (d["image/svg+xml"] for d in r["images"] if "image/svg+xml" in d), ""
+        )
+        svg_text = "".join(svg_text) if isinstance(svg_text, list) else svg_text
+        check(
+            "plain svg has opaque white background, not transparent",
+            re.search(r'<rect x="0" y="0"[^/]*fill="white"', svg_text) is not None,
+            svg_text[:400],
+        )
+
+        print("--- 17. %plot reset (format only) -> back to png at the default 480x300 ---")
         run_cell(kc, "%plot --format=png")
         r = run_cell(
             kc,
             "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
-            'gnuplot y x --output="reset.png"',
+            "gnuplot y x --with-lines",
         )
-        meta = r["image_metadata"][0].get("image/png", {}) if r["image_metadata"] else {}
-        check("no width forced after reset", "width" not in meta, meta)
-        check("no height forced after reset", "height" not in meta, meta)
+        png_bytes = base64.b64decode(r["images"][0]["image/png"])
+        actual_size = PILImage.open(io.BytesIO(png_bytes)).size
+        check(
+            "reset to png uses the default 480x300, not a stale -w/-h",
+            actual_size == (480, 300),
+            actual_size,
+        )
 
-        print("--- 17. %restart wipes session state ---")
+        print("--- 18. %restart wipes session state ---")
         run_cell(kc, "scalar rr = 999")
         run_cell(kc, "%restart")
         r = run_cell(kc, "print rr")
         check("rr undefined after %restart", r["status"] == "error", r)
 
-        print("--- 18. session works normally again after %restart ---")
+        print("--- 19. session works normally again after %restart ---")
         r = run_cell(kc, "scalar rr2 = 111\nprint rr2")
         text = r["stdout"] + " ".join(r["results"])
         check("new session usable", "111.0000" in text, text)
 
-        print("--- 19. %run publishes a script's text output, not just its plot ---")
+        print("--- 20. %run publishes a script's text output, not just its plot ---")
         fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_")
         try:
             with os.fdopen(fd, "w") as fh:
@@ -243,7 +280,7 @@ def main():
         finally:
             os.unlink(path)
 
-        print("--- 20. %run of a failing script reports status=error ---")
+        print("--- 21. %run of a failing script reports status=error ---")
         fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_err_")
         try:
             with os.fdopen(fd, "w") as fh:
@@ -253,7 +290,7 @@ def main():
         finally:
             os.unlink(path)
 
-        print("--- 21. no desync after all of the above ---")
+        print("--- 22. no desync after all of the above ---")
         r = run_cell(kc, "scalar zz = 12345\nprint zz")
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)

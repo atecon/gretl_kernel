@@ -78,6 +78,18 @@ _PLOT_CMD_RE = re.compile(
 )
 _HAS_OUTPUT_OR_PLOT_OPT_RE = re.compile(r"--(?:output|plot)=")
 
+#: gnuplot's svg terminal always draws its canvas-background rect with
+#: fill="none" (fully transparent), unlike pngcairo's opaque white default --
+#: anchored on x="0" y="0" so it can only match that specific rect.
+_SVG_BG_RECT_RE = re.compile(
+    r'(<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill=")none("\s*/>)'
+)
+
+#: Default inline-plot format/size, used unless overridden via %plot.
+_DEFAULT_PLOT_FORMAT = "svg"
+_DEFAULT_PLOT_WIDTH = 480
+_DEFAULT_PLOT_HEIGHT = 300
+
 
 class GretlKernel(ProcessMetaKernel):
     """Jupyter kernel for gretl / hansl."""
@@ -264,17 +276,14 @@ class GretlKernel(ProcessMetaKernel):
         ``--output=``/``--plot=`` target makes gretl take its file-writing
         path instead, so the existing plot_dir/_extract_plots pipeline can
         pick up the result.
+
+        The target always has a ".gp" extension: gretl has no generic way
+        to control a plot's pixel dimensions, so we always dump the raw
+        gnuplot script instead of a rendered image -- _render_dumped_scripts
+        prepends our own sized terminal/output header (defaulting to
+        480x300 svg) and drives gnuplot directly, for genuinely
+        native-resolution output.
         """
-        width, height = self._plot_dims()
-        if width is not None or height is not None:
-            # A specific size was requested: gretl has no generic way to
-            # control a plot's pixel dimensions, so dump the raw gnuplot
-            # script instead of a rendered image -- _render_dumped_scripts
-            # will prepend our own sized terminal/output header and drive
-            # gnuplot directly, for genuinely native-resolution output.
-            ext = "gp"
-        else:
-            ext = "svg" if self.plot_settings.get("format") == "svg" else "png"
         counter = 0
         out_lines = []
         for line in code.splitlines():
@@ -283,7 +292,7 @@ class GretlKernel(ProcessMetaKernel):
             if match and not _HAS_OUTPUT_OR_PLOT_OPT_RE.search(stripped):
                 counter += 1
                 opt = "output" if match.group(1) in _OUTPUT_OPT_CMDS else "plot"
-                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.{ext}")
+                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.gp")
                 line = f'{line} --{opt}="{path}"'
             out_lines.append(line)
         return "\n".join(out_lines)
@@ -346,31 +355,37 @@ class GretlKernel(ProcessMetaKernel):
             low = path.lower()
             try:
                 if low.endswith(".svg"):
-                    images.append(SVG(filename=path))
+                    with open(path, encoding="utf-8") as fh:
+                        text = fh.read()
+                    text = _SVG_BG_RECT_RE.sub(r"\1white\2", text)
+                    images.append(SVG(data=text))
                 elif low.endswith((".png", ".jpg", ".jpeg", ".gif")):
-                    kwargs: dict[str, int] = {}
-                    if width is not None:
-                        kwargs["width"] = width
-                    if height is not None:
-                        kwargs["height"] = height
-                    images.append(Image(filename=path, **kwargs))
+                    images.append(Image(filename=path, width=width, height=height))
             except Exception as exc:  # noqa: BLE001
                 self.Error(f"Could not display {os.path.basename(path)}: {exc}")
         return images
 
-    def _plot_dims(self) -> tuple[int | None, int | None]:
-        """Read the %plot magic's -w/-h (or -s) settings, ignoring bad input."""
+    def _plot_dims(self) -> tuple[int, int]:
+        """Read the %plot magic's -w/-h (or -s) settings, defaulting to
+        480x300 and ignoring bad input."""
 
-        def coerce(key: str) -> int | None:
+        def coerce(key: str, default: int) -> int:
             value = self.plot_settings.get(key)
             if value is None:
-                return None
+                return default
             try:
                 return int(value)
             except (TypeError, ValueError):
-                return None
+                return default
 
-        return coerce("width"), coerce("height")
+        return (
+            coerce("width", _DEFAULT_PLOT_WIDTH),
+            coerce("height", _DEFAULT_PLOT_HEIGHT),
+        )
+
+    def _plot_format(self) -> str:
+        """Read the %plot magic's --format setting, defaulting to svg."""
+        return "png" if self.plot_settings.get("format") == "png" else _DEFAULT_PLOT_FORMAT
 
     def _render_dumped_scripts(self, plot_dir: str) -> None:
         """Render any bare .gp scripts dumped by _autoinject_plot_output at
@@ -388,14 +403,8 @@ class GretlKernel(ProcessMetaKernel):
         gnuplot lays out fonts/margins/ticks for the real target size,
         unlike post-hoc pixel resampling or SVG viewBox/transform tricks.
         """
-        width, height = self._plot_dims()
-        # gnuplot's `size W,H` needs both numbers; fall back to gretl's own
-        # plain base box (GP_WIDTH/GP_HEIGHT in graphing.c) for whichever
-        # side wasn't requested. Plot-type-specific presets (e.g. a wider
-        # box for time series) aren't replicated here.
-        w = width if width is not None else 600
-        h = height if height is not None else 480
-        fmt = "svg" if self.plot_settings.get("format") == "svg" else "png"
+        w, h = self._plot_dims()
+        fmt = self._plot_format()
         term = "svg" if fmt == "svg" else "pngcairo"
 
         for gp_path in sorted(glob.glob(os.path.join(plot_dir, "*.gp"))):
