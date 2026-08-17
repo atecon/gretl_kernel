@@ -22,6 +22,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import uuid
 from typing import Any
@@ -76,11 +77,6 @@ _PLOT_CMD_RE = re.compile(
     r"^(" + "|".join(sorted(_OUTPUT_OPT_CMDS | _PLOT_OPT_CMDS)) + r")\b"
 )
 _HAS_OUTPUT_OR_PLOT_OPT_RE = re.compile(r"--(?:output|plot)=")
-
-# Used to rewrite the root <svg> tag's width/height for the %plot magic's
-# -w/-h resizing (gnuplot's svg terminal has no size option of its own).
-_SVG_TAG_RE = re.compile(r"<svg\b[^>]*>")
-_SVG_DIM_RE = re.compile(r'(width|height)="([\d.]+)')
 
 
 class GretlKernel(ProcessMetaKernel):
@@ -137,8 +133,6 @@ class GretlKernel(ProcessMetaKernel):
         return self._executable
 
     def _detect_version(self) -> str:
-        import subprocess
-
         try:
             out = subprocess.check_output(
                 [self.executable, "--version"], stderr=subprocess.STDOUT
@@ -235,6 +229,7 @@ class GretlKernel(ProcessMetaKernel):
         # Display any plots the cell produced, mirroring octave_kernel's
         # run-then-collect-figures pattern.
         if not silent:
+            self._render_dumped_scripts(plot_dir)
             for image in self._extract_plots(plot_dir):
                 self.Display(image)
         shutil.rmtree(plot_dir, ignore_errors=True)
@@ -270,7 +265,16 @@ class GretlKernel(ProcessMetaKernel):
         path instead, so the existing plot_dir/_extract_plots pipeline can
         pick up the result.
         """
-        ext = "svg" if self.plot_settings.get("format") == "svg" else "png"
+        width, height = self._plot_dims()
+        if width is not None or height is not None:
+            # A specific size was requested: gretl has no generic way to
+            # control a plot's pixel dimensions, so dump the raw gnuplot
+            # script instead of a rendered image -- _render_dumped_scripts
+            # will prepend our own sized terminal/output header and drive
+            # gnuplot directly, for genuinely native-resolution output.
+            ext = "gp"
+        else:
+            ext = "svg" if self.plot_settings.get("format") == "svg" else "png"
         counter = 0
         out_lines = []
         for line in code.splitlines():
@@ -342,12 +346,7 @@ class GretlKernel(ProcessMetaKernel):
             low = path.lower()
             try:
                 if low.endswith(".svg"):
-                    if width is None and height is None:
-                        images.append(SVG(filename=path))
-                    else:
-                        with open(path, encoding="utf-8") as fh:
-                            text = fh.read()
-                        images.append(SVG(data=self._resize_svg(text, width, height)))
+                    images.append(SVG(filename=path))
                 elif low.endswith((".png", ".jpg", ".jpeg", ".gif")):
                     kwargs: dict[str, int] = {}
                     if width is not None:
@@ -373,31 +372,55 @@ class GretlKernel(ProcessMetaKernel):
 
         return coerce("width"), coerce("height")
 
-    def _resize_svg(self, text: str, width: int | None, height: int | None) -> str:
-        """Rewrite the root <svg> tag's width/height, preserving aspect ratio
-        when only one dimension is given (mirroring how a plain <img width=…>
-        lets the browser scale height automatically for the PNG case)."""
-        match = _SVG_TAG_RE.search(text)
-        if not match:
-            return text
-        tag = match.group(0)
-        dims = dict(_SVG_DIM_RE.findall(tag))
-        orig_w = float(dims["width"]) if "width" in dims else None
-        orig_h = float(dims["height"]) if "height" in dims else None
-        if width is None and height is not None and orig_w and orig_h:
-            width = round(height * orig_w / orig_h)
-        elif height is None and width is not None and orig_w and orig_h:
-            height = round(width * orig_h / orig_w)
+    def _render_dumped_scripts(self, plot_dir: str) -> None:
+        """Render any bare .gp scripts dumped by _autoinject_plot_output at
+        the exact requested size, by driving gnuplot directly.
 
-        new_tag = re.sub(r'\s+width="[^"]*"', "", tag)
-        new_tag = re.sub(r'\s+height="[^"]*"', "", new_tag)
-        attrs = ""
-        if width is not None:
-            attrs += f' width="{width}"'
-        if height is not None:
-            attrs += f' height="{height}"'
-        new_tag = new_tag.replace("<svg", f"<svg{attrs}", 1)
-        return text[: match.start()] + new_tag + text[match.end() :]
+        gretl has no generic way to control a plot's pixel dimensions for
+        ordinary commands (only gridplot/geomap can, internally). But
+        --output=/--plot= to a ".gp" file makes gretl dump the raw,
+        header-less gnuplot script instead of rendering an image --
+        confirmed empirically: an unrecognized extension means
+        gp_set_up_batch() in graphing.c never writes a `set term`/`set
+        output` line, only line-style definitions and the plot commands.
+        Prepending our own header with an explicit `size W,H` and running
+        gnuplot ourselves gives genuinely native-resolution output --
+        gnuplot lays out fonts/margins/ticks for the real target size,
+        unlike post-hoc pixel resampling or SVG viewBox/transform tricks.
+        """
+        width, height = self._plot_dims()
+        # gnuplot's `size W,H` needs both numbers; fall back to gretl's own
+        # plain base box (GP_WIDTH/GP_HEIGHT in graphing.c) for whichever
+        # side wasn't requested. Plot-type-specific presets (e.g. a wider
+        # box for time series) aren't replicated here.
+        w = width if width is not None else 600
+        h = height if height is not None else 480
+        fmt = "svg" if self.plot_settings.get("format") == "svg" else "png"
+        term = "svg" if fmt == "svg" else "pngcairo"
+
+        for gp_path in sorted(glob.glob(os.path.join(plot_dir, "*.gp"))):
+            target = gp_path[: -len(".gp")] + f".{fmt}"
+            try:
+                with open(gp_path, encoding="utf-8") as fh:
+                    body = fh.read()
+                header = (
+                    f"set term {term} size {w},{h} noenhanced\n"
+                    f'set output "{target}"\n'
+                )
+                with open(gp_path, "w", encoding="utf-8") as fh:
+                    fh.write(header + body)
+                proc = subprocess.run(
+                    ["gnuplot", gp_path], capture_output=True, text=True
+                )
+                if proc.returncode != 0:
+                    self.Error(
+                        f"gnuplot failed to render {os.path.basename(target)}: "
+                        f"{proc.stderr.strip()}"
+                    )
+                else:
+                    os.unlink(gp_path)
+            except OSError as exc:
+                self.Error(f"Could not render {os.path.basename(gp_path)}: {exc}")
 
     # ------------------------------------------------------------------
     # Completion and help

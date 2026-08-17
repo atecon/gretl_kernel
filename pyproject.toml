@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "jupyter_kernel_test"]
+test = ["pytest", "jupyter_kernel_test", "Pillow"]
 
 [project.urls]
 Homepage = "https://github.com/your-org/gretl_kernel"

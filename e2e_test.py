@@ -1,10 +1,14 @@
 """End-to-end test: drive the gretl kernel over the real Jupyter wire protocol."""
 
+import base64
+import io
 import os
 import queue
+import re
 import tempfile
 
 from jupyter_client.manager import KernelManager
+from PIL import Image as PILImage
 
 
 def run_cell(kc, code, timeout=60):
@@ -167,26 +171,38 @@ def main():
         check("no image with --plot=none", len(r["images"]) == 0, f"images={len(r['images'])}")
         check("no error with --plot=none", not r["errors"], r["errors"])
 
-        print("--- 14. %plot -w/-h resizes PNG display size ---")
-        run_cell(kc, "%plot -w 400 -h 300")
+        print("--- 14. %plot -w/-h renders PNG at the true native resolution ---")
+        # A deliberately non-aspect-preserving size (default box is 600x480)
+        # so a metadata-only/stretched fix could not accidentally pass this.
+        run_cell(kc, "%plot -w 400 -h 700")
         r = run_cell(
             kc,
             "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
             "gnuplot y x --with-lines",
         )
-        meta = r["image_metadata"][0].get("image/png", {}) if r["image_metadata"] else {}
-        check("png width=400", meta.get("width") == 400, meta)
-        check("png height=300", meta.get("height") == 300, meta)
+        png_bytes = base64.b64decode(r["images"][0]["image/png"])
+        actual_size = PILImage.open(io.BytesIO(png_bytes)).size
+        check("png natively rendered at 400x700", actual_size == (400, 700), actual_size)
 
-        print("--- 15. %plot --format=svg resizes SVG losslessly ---")
-        run_cell(kc, "%plot --format=svg -w 500 -h 350")
+        print("--- 15. %plot --format=svg renders SVG at the true native resolution ---")
+        run_cell(kc, "%plot --format=svg -w 200 -h 500")
         r = run_cell(kc, "nulldata 60\nseries x = normal()\nfreq x")
         check("svg produced", any("image/svg+xml" in d for d in r["images"]), r["images"])
         svg_text = next(
             (d["image/svg+xml"] for d in r["images"] if "image/svg+xml" in d), ""
         )
-        check('svg width="500"', 'width="500"' in svg_text, svg_text[:200])
-        check('svg height="350"', 'height="350"' in svg_text, svg_text[:200])
+        svg_text = "".join(svg_text) if isinstance(svg_text, list) else svg_text
+        check(
+            "svg viewBox natively 200x500",
+            re.search(r'viewBox="0 0 200 500"', svg_text) is not None,
+            svg_text[:300],
+        )
+        check(
+            "svg root tag natively sized",
+            re.search(r'<svg[^>]*width="200"[^>]*height="500"', svg_text, re.S)
+            is not None,
+            svg_text[:300],
+        )
 
         print("--- 16. %plot reset -> no forced size, back to png ---")
         run_cell(kc, "%plot --format=png")
