@@ -21,9 +21,29 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 
 ## Install
 
+`gretl_kernel` is not yet published on PyPI. Once it is, installation will
+simply be:
+
 ```bash
 pip install gretl_kernel
 python -m gretl_kernel.install        # register the kernelspec
+```
+
+Until then, install from a local clone of this repository:
+
+```bash
+git clone https://github.com/atecon/gretl_kernel.git
+cd gretl_kernel
+pip install .
+python -m gretl_kernel.install        # register the kernelspec
+```
+
+`pip install .` copies the package into your environment. If you're working
+on `gretl_kernel` itself and want code changes to take effect immediately
+without reinstalling, use an editable install instead:
+
+```bash
+pip install -e .
 ```
 
 Then pick **gretl (hansl)** from Jupyter's kernel list.
