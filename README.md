@@ -25,7 +25,7 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 simply be:
 
 ```bash
-pip install gretl_kernel
+python -m pip install gretl_kernel
 python -m gretl_kernel.install        # register the kernelspec
 ```
 
@@ -34,19 +34,52 @@ Until then, install from a local clone of this repository:
 ```bash
 git clone https://github.com/atecon/gretl_kernel.git
 cd gretl_kernel
-pip install .
+python -m pip install .
 python -m gretl_kernel.install        # register the kernelspec
 ```
 
-`pip install .` copies the package into your environment. If you're working
-on `gretl_kernel` itself and want code changes to take effect immediately
-without reinstalling, use an editable install instead:
+`python -m pip install .` copies the package into your environment. If
+you're working on `gretl_kernel` itself and want code changes to take effect
+immediately without reinstalling, use an editable install instead:
 
 ```bash
-pip install -e .
+python -m pip install -e .
 ```
 
+We use `python -m pip install ...` rather than a bare `pip install ...` on
+purpose: it guarantees the install lands in the *same* Python environment as
+the `python -m gretl_kernel.install` command that follows. Mixing a `pip`
+from one environment (a virtualenv, pyenv, conda, etc.) with a `python` from
+another is the most common cause of installs silently succeeding but the
+kernel command failing afterward.
+
 Then pick **gretl (hansl)** from Jupyter's kernel list.
+
+### Troubleshooting: `ModuleNotFoundError: No module named 'gretl_kernel'`
+
+If `python -m gretl_kernel.install` fails with this error even though the
+`pip install` step reported success, it means the two commands ran under
+different Python interpreters/environments — e.g. `pip install .` was run
+inside an activated virtualenv, but `python -m gretl_kernel.install` was run
+later in a shell without that virtualenv active (or with a different
+`python` on `PATH`). Reinstall and invoke with the exact same interpreter:
+
+```bash
+python -m pip install .
+python -m gretl_kernel.install
+```
+
+If you use a virtualenv, make sure it's activated in whichever shell you run
+`python -m gretl_kernel.install` from. To check where a package actually
+landed, run:
+
+```bash
+python -c "import gretl_kernel; print(gretl_kernel.__file__)"
+```
+
+using the same `python` you intend to run the install command with — if
+this raises `ModuleNotFoundError` too, you've found the mismatched
+interpreter.
 
 ## Features
 
