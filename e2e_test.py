@@ -1,6 +1,8 @@
 """End-to-end test: drive the gretl kernel over the real Jupyter wire protocol."""
 
+import os
 import queue
+import tempfile
 
 from jupyter_client.manager import KernelManager
 
@@ -208,7 +210,34 @@ def main():
         text = r["stdout"] + " ".join(r["results"])
         check("new session usable", "111.0000" in text, text)
 
-        print("--- 19. no desync after all of the above ---")
+        print("--- 19. %run publishes a script's text output, not just its plot ---")
+        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(
+                    "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
+                    "ols y const x\ngnuplot y x --with-lines\n"
+                )
+            r = run_cell(kc, f"%run {path}")
+            text = r["stdout"] + " ".join(r["results"])
+            # "const" is the literal hansl regressor name, so this check
+            # is locale-independent (unlike the OLS table's other labels).
+            check("%run shows OLS text", "const" in text and len(text) > 100, text[:300])
+            check("%run still shows the plot", len(r["images"]) > 0, r["images"])
+        finally:
+            os.unlink(path)
+
+        print("--- 20. %run of a failing script reports status=error ---")
+        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_err_")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write("print nosuchvar_from_run\n")
+            r = run_cell(kc, f"%run {path}")
+            check("%run error status", r["status"] == "error", r)
+        finally:
+            os.unlink(path)
+
+        print("--- 21. no desync after all of the above ---")
         r = run_cell(kc, "scalar zz = 12345\nprint zz")
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)

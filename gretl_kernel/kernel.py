@@ -423,6 +423,33 @@ class GretlKernel(ProcessMetaKernel):
             return None if none_on_fail else ""
         return self._clean_output(out, "")
 
+    def do_execute_file(self, filename: str) -> Any:
+        """Run a file's contents like a normal cell, publishing its result.
+
+        MetaKernel's %run magic calls this for side effects only and
+        discards the return value (metakernel/magics/run_magic.py), so
+        without this override any hansl output that comes back as a
+        TextOutput/ExceptionWrapper return value (e.g. `ols`, `summary`)
+        is silently swallowed -- only Display()-based side effects like
+        inline plots survive %run.
+        """
+        with open(filename) as f:
+            code = f.read()
+        retval = self.do_execute_direct(code)
+        if isinstance(retval, ExceptionWrapper):
+            content = {
+                "traceback": retval.traceback,
+                "evalue": retval.evalue,
+                "ename": retval.ename,
+            }
+            if hasattr(self, "kernel_resp"):
+                self.kernel_resp["status"] = "error"
+                self.kernel_resp.update(content)
+            self.send_response(self.iopub_socket, "error", content)
+        elif retval is not None:
+            self.Display(retval)
+        return retval
+
     def _terminate_wrapper(self) -> None:
         if self.wrapper is not None:
             try:
