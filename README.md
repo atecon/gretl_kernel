@@ -47,7 +47,26 @@ Then pick **gretl (hansl)** from Jupyter's kernel list.
   resized for real.
 * Tab completion over hansl commands, functions and `$accessors`.
 * `help <command>` inspection via Shift-Tab.
-* All of MetaKernel's built-in magics (`%%file`, `%shell`, `%help`, …).
+
+## Magics
+
+`gretl_kernel` inherits MetaKernel's built-in magics. Most work out of the box
+with no gretl-specific glue — a few of the most useful for hansl work:
+
+* **`%run script.inp`** — run a standalone hansl script through the same
+  pipeline as a notebook cell (plot capture, error handling, everything).
+* **`%shell` / `!`** — a persistent bash shell, separate from the `gretlcli`
+  session (e.g. `%shell ls *.gdt`).
+* **`%%time`** — report wall-clock time for a cell, handy around a slow
+  estimation or loop.
+* **`%macro` / `%%macro`** — record a reusable snippet of hansl code under a
+  name and replay it later without retyping it.
+* **`%plot`** — configure inline plot size/format; see Features above.
+* **`%restart`** — drop the current `gretlcli` session and start a fresh one
+  (all session state is lost, same as restarting the kernel).
+
+Run `%lsmagic` in a cell to see the full list, including generic helpers like
+`%html`, `%latex`, `%dot`, `%cd`, `%ls`, `%download`, and `%load`/`%edit`/`%include`.
 
 ## How it works (and why it's built this way)
 
@@ -98,6 +117,10 @@ were determined empirically against gretl 2023c and drive the design:
   external gnuplot window.
 * Plot size and format are now configurable via the `%plot` magic (`-w`,
   `-h`, `--format=svg`).
+* Fixed: `%restart` was a silent no-op (the base `restart_kernel()` hook was
+  never overridden), which also meant the crash-recovery path for an
+  unexpectedly-terminated `gretlcli` process didn't actually start a fresh
+  one. Both now correctly drop and lazily recreate the session.
 
 ## License
 

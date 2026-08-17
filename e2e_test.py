@@ -197,7 +197,18 @@ def main():
         check("no width forced after reset", "width" not in meta, meta)
         check("no height forced after reset", "height" not in meta, meta)
 
-        print("--- 17. no desync after all of the above ---")
+        print("--- 17. %restart wipes session state ---")
+        run_cell(kc, "scalar rr = 999")
+        run_cell(kc, "%restart")
+        r = run_cell(kc, "print rr")
+        check("rr undefined after %restart", r["status"] == "error", r)
+
+        print("--- 18. session works normally again after %restart ---")
+        r = run_cell(kc, "scalar rr2 = 111\nprint rr2")
+        text = r["stdout"] + " ".join(r["results"])
+        check("new session usable", "111.0000" in text, text)
+
+        print("--- 19. no desync after all of the above ---")
         r = run_cell(kc, "scalar zz = 12345\nprint zz")
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)

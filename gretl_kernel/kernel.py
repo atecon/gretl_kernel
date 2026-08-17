@@ -423,7 +423,7 @@ class GretlKernel(ProcessMetaKernel):
             return None if none_on_fail else ""
         return self._clean_output(out, "")
 
-    def do_shutdown(self, restart: bool) -> Any:
+    def _terminate_wrapper(self) -> None:
         if self.wrapper is not None:
             try:
                 # gretlcli asks "type a filename to store output" on EOF, so
@@ -432,6 +432,19 @@ class GretlKernel(ProcessMetaKernel):
             except Exception:  # noqa: S110
                 pass
             self.wrapper = None
+
+    def restart_kernel(self) -> None:
+        """Drop the current gretlcli process; the next cell lazily starts a
+        fresh one via do_execute_direct's ``if not self.wrapper`` check.
+
+        The base MetaKernel implementation is a no-op, which left both the
+        %restart magic and the pexpect.EOF crash-recovery branch below
+        silently reusing a dead process.
+        """
+        self._terminate_wrapper()
+
+    def do_shutdown(self, restart: bool) -> Any:
+        self._terminate_wrapper()
         return super().do_shutdown(restart)
 
 
