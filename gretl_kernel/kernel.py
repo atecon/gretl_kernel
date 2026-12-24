@@ -147,7 +147,9 @@ class GretlKernel(ProcessMetaKernel):
     def _detect_version(self) -> str:
         try:
             out = subprocess.check_output(
-                [self.executable, "--version"], stderr=subprocess.STDOUT
+                [self.executable, "--version"],
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
             ).decode("utf-8", "replace")
         except Exception:
             return "unknown"
@@ -168,6 +170,9 @@ class GretlKernel(ProcessMetaKernel):
         env = dict(os.environ)
         # Suppress readline's bracketed-paste escape sequences.
         env["TERM"] = "dumb"
+        # Error classification relies on English gretl diagnostics.
+        env["LC_ALL"] = "C"
+        env["LANGUAGE"] = "C"
 
         cmd = f"{self.executable} -q"
         child = pexpect.spawnu(
@@ -183,7 +188,12 @@ class GretlKernel(ProcessMetaKernel):
         # Silence per-line command echo and "Generated scalar ..." chatter.
         # Both are essential: the echo would otherwise inject spurious "? "
         # tokens into the stream for every line of every script we run.
-        for cmd_ in ("set echo off", "set messages off"):
+        # Use a decimal point regardless of user preferences.
+        for cmd_ in (
+            "set echo off",
+            "set messages off",
+            "set force_decpoint on",
+        ):
             child.sendline(cmd_)
             child.expect(NATIVE_PROMPT, timeout=15)
 
