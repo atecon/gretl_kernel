@@ -219,9 +219,9 @@ class GretlKernel(ProcessMetaKernel):
         env["LC_ALL"] = "C"
         env["LANGUAGE"] = "C"
 
-        cmd = f"{self.executable} -q"
         child = pexpect.spawnu(
-            cmd,
+            self.executable,
+            args=["-q"],
             encoding="utf-8",
             codec_errors="ignore",
             echo=False,
