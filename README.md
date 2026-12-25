@@ -15,8 +15,14 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 ## Requirements
 
 * Python 3.9+
-* A working `gretlcli` on `PATH` (Debian/Ubuntu: `apt install gretl`).
+* **gretl 2026e or later**, with a working `gretlcli` on `PATH`.
   Override the location with the `GRETLCLI_EXECUTABLE` environment variable.
+  Check the installed version with `gretlcli --version`. Distribution packages
+  may be older than the required version.
+  Development builds such as `2026e-git` must include the upstream fix that
+  suppresses the dataset replacement confirmation when executing scripts via
+  `run` (the `!runit` condition in `maybe_abort_open()`). The release string
+  alone cannot distinguish development builds before and after that fix.
 * `gnuplot` on `PATH` if you want inline plots.
 
 ## Install

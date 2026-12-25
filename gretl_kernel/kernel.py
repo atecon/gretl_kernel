@@ -106,6 +106,28 @@ _DEFAULT_PLOT_WIDTH = 480
 _DEFAULT_PLOT_HEIGHT = 300
 
 
+# The 2026e release includes the gretlcli fix which suppresses the
+# interactive data-replacement prompt when executing scripts via run.
+_MIN_GRETL_VERSION = (2026, "e")
+
+
+def _check_gretl_version(version: str) -> None:
+    """Reject old or unrecognized gretl releases before starting the REPL.
+
+    A -git build is compared using its release identifier. Such a build
+    must already include the upstream run/open fix (see README).
+    """
+    match = re.fullmatch(r"([0-9]{4})([a-z])(?:-git)?", version)
+    release = (int(match.group(1)), match.group(2)) if match else None
+    if release is None or release < _MIN_GRETL_VERSION:
+        minimum = f"{_MIN_GRETL_VERSION[0]}{_MIN_GRETL_VERSION[1]}"
+        raise RuntimeError(
+            f"gretl_kernel requires gretl {minimum} or later. "
+            f"Detected version: {version}. "
+            "Please upgrade your gretl installation."
+        )
+
+
 class GretlKernel(ProcessMetaKernel):
     """Jupyter kernel for gretl / hansl."""
 
@@ -161,13 +183,15 @@ class GretlKernel(ProcessMetaKernel):
         return self._executable
 
     def _detect_version(self) -> str:
+        executable = self.executable
         try:
             out = subprocess.check_output(
-                [self.executable, "--version"],
+                [executable, "--version"],
                 stderr=subprocess.STDOUT,
                 env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
+                timeout=10,
             ).decode("utf-8", "replace")
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return "unknown"
         m = re.search(r"gretl version (\S+)", out)
         return m.group(1) if m else "unknown"
@@ -183,6 +207,11 @@ class GretlKernel(ProcessMetaKernel):
         prompt, turn off echo/messages, and only then hand the live child to
         REPLWrapper configured to emit and match a unique marker.
         """
+        # Check the actual executable on every new gretlcli session,
+        # including after %restart. Do not rely on cached banner metadata.
+        self._language_version = self._detect_version()
+        _check_gretl_version(self._language_version)
+
         env = dict(os.environ)
         # Suppress readline's bracketed-paste escape sequences.
         env["TERM"] = "dumb"
