@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gretl_kernel"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A Jupyter kernel for gretl's hansl scripting language"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -30,8 +30,11 @@ dependencies = [
 test = ["pytest", "jupyter_kernel_test", "Pillow"]
 
 [project.urls]
-Homepage = "https://github.com/your-org/gretl_kernel"
-"gretl project" = "https://gretl.sourceforge.net/"
+Homepage = "https://github.com/atecon/gretl_kernel"
+"Gretl project" = "https://gretl.sourceforge.net/"
+
+[tool.hatch.version]
+path = "gretl_kernel/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["gretl_kernel"]
