@@ -76,7 +76,22 @@ _PLOT_OPT_CMDS = {
 _PLOT_CMD_RE = re.compile(
     r"^(" + "|".join(sorted(_OUTPUT_OPT_CMDS | _PLOT_OPT_CMDS)) + r")\b"
 )
-_HAS_OUTPUT_OR_PLOT_OPT_RE = re.compile(r"--(?:output|plot)=")
+# Recognize literal output options outside quoted strings and comments.
+# This is deliberately not a full hansl parser; complex or dynamic output
+# expressions are left alone.
+_PLOT_LINE_TOKEN_RE = re.compile(
+    r'(?P<option>(?<!\S)--(?:output|plot)=(?P<value>"(?:\\.|[^"\\])*"|[^\s"#]+)?)'
+    r'|(?P<quoted>"(?:\\.|[^"\\])*")|(?P<comment>#.*$)'
+)
+_IMAGE_EXTENSIONS = (".svg", ".png", ".jpg", ".jpeg", ".gif")
+
+# The filename is hex-encoded in the marker, not interpolated into hansl
+# source. The directory is reported at execution time, not at cell parse time:
+# set workdir may occur earlier in the cell or within a function.
+_PLOT_FILE_MARKER = "GRETL_KERNEL_PLOT_FILE_7c9a31e5:"
+_PLOT_FILE_RE = re.compile(
+    re.escape(_PLOT_FILE_MARKER) + r"([0-9a-f]+):(.*)"
+)
 
 #: gnuplot's svg terminal always draws its canvas-background rect with
 #: fill="none" (fully transparent), unlike pngcairo's opaque white default --
@@ -102,6 +117,7 @@ class GretlKernel(ProcessMetaKernel):
 
     _executable = None
     _language_version = None
+    _plot_tmpdir = None
 
     @property
     def language_info(self) -> dict[str, Any]:  # type: ignore[override]
@@ -221,62 +237,74 @@ class GretlKernel(ProcessMetaKernel):
         if not self.wrapper:
             self.wrapper = self.makeWrapper()
 
-        plot_dir = tempfile.mkdtemp(prefix="gretl_kernel_plots_")
+        # Keep the private directory for this gretlcli session: plot commands
+        # inside a function may run in a later cell. Only generated files
+        # are cleared between cells; never change gretl's workdir.
+        if self._plot_tmpdir is None:
+            self._plot_tmpdir = tempfile.TemporaryDirectory(
+                prefix="gretl_kernel_plots_"
+            )
+        plot_dir = self._plot_tmpdir.name
         sentinel = "GRETL_OK_" + uuid.uuid4().hex[:12]
-
-        script = self._build_script(code, sentinel, plot_dir)
-        script_path = self._write_script(script)
+        script_path = None
 
         try:
-            raw = self.wrapper.run_command(f"run {script_path}", timeout=None)
-        except KeyboardInterrupt:
-            self.wrapper.interrupt()
-            shutil.rmtree(plot_dir, ignore_errors=True)
-            return ExceptionWrapper("KeyboardInterrupt", "Execution interrupted", [])
-        except pexpect.EOF:
-            shutil.rmtree(plot_dir, ignore_errors=True)
-            self.restart_kernel()
-            return ExceptionWrapper(
-                "GretlExited", "gretlcli terminated unexpectedly; kernel restarted", []
-            )
-        finally:
+            script = self._build_script(code, sentinel, plot_dir)
+            script_path = self._write_script(script)
             try:
-                os.unlink(script_path)
-            except OSError:
-                pass
+                raw = self.wrapper.run_command(f"run {script_path}", timeout=None)
+            except KeyboardInterrupt:
+                self.wrapper.interrupt()
+                return ExceptionWrapper("KeyboardInterrupt", "Execution interrupted", [])
+            except pexpect.EOF:
+                self.restart_kernel()
+                return ExceptionWrapper(
+                    "GretlExited", "gretlcli terminated unexpectedly; kernel restarted", []
+                )
 
-        succeeded = sentinel in raw
-        text = self._clean_output(raw, sentinel)
+            succeeded = sentinel in raw
+            raw, explicit_plots = self._collect_explicit_plots(raw)
+            text = self._clean_output(raw, sentinel)
 
-        # Display any plots the cell produced, mirroring octave_kernel's
-        # run-then-collect-figures pattern.
-        if not silent:
-            self._render_dumped_scripts(plot_dir)
-            for image in self._extract_plots(plot_dir):
-                self.Display(image)
-        shutil.rmtree(plot_dir, ignore_errors=True)
+            if not silent:
+                self._render_dumped_scripts(plot_dir)
+                # The explicit paths are read only, never rendered over,
+                # moved, or removed by the kernel.
+                for image in self._extract_plots(plot_dir, explicit_plots):
+                    self.Display(image)
 
-        if not succeeded:
-            ename, evalue = self._parse_error(text)
-            return ExceptionWrapper(ename, evalue, text.splitlines() or [evalue])
+            if not succeeded:
+                ename, evalue = self._parse_error(text)
+                return ExceptionWrapper(ename, evalue, text.splitlines() or [evalue])
 
-        if not text:
-            return None
-        return TextOutput(text)
+            if not text:
+                return None
+            return TextOutput(text)
+        finally:
+            if script_path is not None:
+                try:
+                    os.unlink(script_path)
+                except OSError:
+                    pass
+            # A restart following EOF may already have removed the directory.
+            # Do not delete the directory itself while hansl functions may
+            # still refer to automatic plot paths within it.
+            for path in glob.glob(os.path.join(plot_dir, "gretl_plot_*")):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     def _build_script(self, code: str, sentinel: str, plot_dir: str) -> str:
         """Wrap the user's cell with plot redirection and a success sentinel."""
         lines = [
-            # Send any plot that does not specify its own --output into the
-            # per-cell plot directory so we can pick it up afterwards.
-            f'set workdir "{plot_dir}"',
             self._autoinject_plot_output(code, plot_dir),
             f'printf "{sentinel}\\n"',
         ]
         return "\n".join(lines) + "\n"
 
     def _autoinject_plot_output(self, code: str, plot_dir: str) -> str:
-        """Force plot commands lacking an output target to write to a file.
+        """Redirect automatic plots and mark explicitly named image outputs.
 
         gretlcli runs without ``-b``/``--batch`` (so state persists across
         cells), which means gretl's plotting commands take their
@@ -295,17 +323,79 @@ class GretlKernel(ProcessMetaKernel):
         native-resolution output.
         """
         counter = 0
+        # Unique per submitted script, including functions defined in
+        # different cells that may later be called together.
+        plot_id = uuid.uuid4().hex
         out_lines = []
         for line in code.splitlines():
-            stripped = line.lstrip()
-            match = _PLOT_CMD_RE.match(stripped)
-            if match and not _HAS_OUTPUT_OR_PLOT_OPT_RE.search(stripped):
+            match = _PLOT_CMD_RE.match(line.lstrip())
+            if not match:
+                out_lines.append(line)
+                continue
+
+            tokens = list(_PLOT_LINE_TOKEN_RE.finditer(line))
+            comment = next((t for t in tokens if t.lastgroup == "comment"), None)
+            end = comment.start() if comment else len(line)
+            # Do not insert commands in the middle of a continued line.
+            if line[:end].rstrip().endswith("\\"):
+                out_lines.append(line)
+                continue
+
+            options = [t for t in tokens if t.group("option") is not None]
+            if not options:
                 counter += 1
                 opt = "output" if match.group(1) in _OUTPUT_OPT_CMDS else "plot"
-                path = os.path.join(plot_dir, f"gretl_plot_{counter:03d}.gp")
-                line = f'{line} --{opt}="{path}"'
+                path = os.path.join(plot_dir, f"gretl_plot_{plot_id}_{counter:03d}.gp")
+                line = f'{line[:end].rstrip()} --{opt}="{path}"'
+                if comment:
+                    line += " " + comment.group()
+                out_lines.append(line)
+                continue
+
+            # Respect explicit options verbatim, including --plot=none
+            # and non-image outputs such as scripts or PDF files.
             out_lines.append(line)
+            if len(options) != 1:
+                continue
+            value = options[0].group("value") or ""
+            if value.startswith('"') and value.endswith('"'):
+                value = value[1:-1]
+            # Avoid guessing the interpretation of string substitutions
+            # or escaped filenames. They remain valid user-directed outputs.
+            if ("@" in value or "\\" in value
+                    or not value.lower().endswith(_IMAGE_EXTENSIONS)):
+                continue
+            encoded = value.encode("utf-8").hex()
+            # This line executes only if control reached the plot command.
+            # Obtain workdir here rather than before/after the whole cell.
+            indent = line[:len(line) - len(line.lstrip())]
+            out_lines.append(
+                f'{indent}printf "\\n{_PLOT_FILE_MARKER}{encoded}:%s\\n", $workdir'
+            )
         return "\n".join(out_lines)
+
+    def _collect_explicit_plots(self, raw: str) -> tuple[str, list[str]]:
+        """Remove internal markers and collect only the named image files."""
+        lines = []
+        paths = []
+        for line in raw.splitlines(keepends=True):
+            marker = _PLOT_FILE_RE.fullmatch(line.rstrip("\r\n"))
+            if marker is None:
+                lines.append(line)
+                continue
+            try:
+                filename = bytes.fromhex(marker.group(1)).decode("utf-8")
+            except (ValueError, UnicodeError):
+                lines.append(line)
+                continue
+            workdir = marker.group(2)
+            path = os.path.join(workdir, filename)
+            # Only literal named images are eligible; do not scan workdir.
+            if path.lower().endswith(_IMAGE_EXTENSIONS) and os.path.isfile(path):
+                paths.append(os.path.realpath(path))
+        # Multiple writes to the same file within one cell display the final
+        # file once, rather than displaying identical copies of it.
+        return "".join(lines), list(dict.fromkeys(paths))
 
     def _write_script(self, script: str) -> str:
         fd, path = tempfile.mkstemp(suffix=".inp", prefix="gretl_cell_")
@@ -358,10 +448,14 @@ class GretlKernel(ProcessMetaKernel):
             ename = "HanslError"
         return ename, evalue
 
-    def _extract_plots(self, plot_dir: str) -> list[Any]:
+    def _extract_plots(
+        self, plot_dir: str, explicit_plots: list[str] | None = None
+    ) -> list[Any]:
         width, height = self._plot_dims()
         images: list[Any] = []
-        for path in sorted(glob.glob(os.path.join(plot_dir, "*"))):
+        paths = sorted(glob.glob(os.path.join(plot_dir, "*")))
+        paths.extend(explicit_plots or [])
+        for path in dict.fromkeys(paths):
             low = path.lower()
             try:
                 if low.endswith(".svg"):
@@ -501,6 +595,13 @@ class GretlKernel(ProcessMetaKernel):
             except Exception:  # noqa: S110
                 pass
             self.wrapper = None
+        if self._plot_tmpdir is not None:
+            try:
+                self._plot_tmpdir.cleanup()
+            except OSError:
+                pass
+            finally:
+                self._plot_tmpdir = None
 
     def restart_kernel(self) -> None:
         """Drop the current gretlcli process; the next cell lazily starts a

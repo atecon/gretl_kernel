@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import tempfile
+from pathlib import Path
 
 from jupyter_client.manager import KernelManager
 from PIL import Image as PILImage
@@ -61,9 +62,9 @@ def run_cell(kc, code, timeout=60):
     }
 
 
-def main():
+def _run_tests(workdir):
     km = KernelManager(kernel_name="gretl")
-    km.start_kernel()
+    km.start_kernel(cwd=str(workdir))
     kc = km.client()
     kc.start_channels()
     try:
@@ -82,6 +83,16 @@ def main():
             else:
                 failed += 1
                 print(f"  FAIL  {label}  {detail}")
+
+        # Run in a private directory so explicit output tests never create
+        # or overwrite files in the caller's working directory.
+        r = run_cell(kc, 'printf "%s\\n", $workdir')
+        actual_workdir = (r["stdout"] + " ".join(r["results"])).strip()
+        check("initial workdir is the kernel working directory",
+              os.path.realpath(actual_workdir) == os.path.realpath(workdir),
+              actual_workdir)
+        r = run_cell(kc, f'set workdir "{workdir}"')
+        check("set initial test workdir", r["status"] == "ok", r)
 
         print("--- 1. basic execution + output ---")
         r = run_cell(kc, "scalar a = 7\nprint a")
@@ -153,6 +164,8 @@ def main():
             'gnuplot y x --output="scatter.png"',
         )
         check("image displayed", len(r["images"]) > 0, f"images={len(r['images'])}")
+        check("explicit PNG remains on disk", (workdir / "scatter.png").is_file())
+
 
         print("--- 11. bare gnuplot (no --output, no %plot yet) -> svg @ 480x300 by default ---")
         r = run_cell(
@@ -236,6 +249,7 @@ def main():
             re.search(r'<rect x="0" y="0"[^/]*fill="white"', svg_text) is not None,
             svg_text[:400],
         )
+        check("explicit SVG remains on disk", (workdir / "plain.svg").is_file())
 
         print("--- 17. %plot reset (format only) -> back to png at the default 480x300 ---")
         run_cell(kc, "%plot --format=png")
@@ -295,11 +309,103 @@ def main():
         text = r["stdout"] + " ".join(r["results"])
         check("fresh value correct", "12345" in text, text)
 
+        print("--- 23. relative data files survive across cells ---")
+        custom = workdir / "custom directory"
+        custom.mkdir()
+        r = run_cell(kc, f'set workdir "{workdir}"')
+        check("set workdir status", r["status"] == "ok", r)
+        r = run_cell(kc, "nulldata 10\nseries x = normal()\nstore probe.gdt")
+        check("store status", r["status"] == "ok", r)
+        check("relative dataset persisted", (workdir / "probe.gdt").is_file())
+        r = run_cell(kc, "open probe.gdt")
+        check("relative dataset can be reopened", r["status"] == "ok", r)
+
+        print("--- 24. custom workdir persists across cells ---")
+        r = run_cell(kc, f'set workdir "{custom}"')
+        check("set custom workdir status", r["status"] == "ok", r)
+        r = run_cell(kc, 'printf "%s\\n", $workdir')
+        text = (r["stdout"] + " ".join(r["results"])).strip()
+        check("custom workdir persists",
+              os.path.realpath(text) == os.path.realpath(custom), text)
+        r = run_cell(kc, "store probe_custom.gdt")
+        check("custom store status", r["status"] == "ok", r)
+        check("custom dataset persisted", (custom / "probe_custom.gdt").is_file())
+
+        print("--- 25. explicit image with workdir change in the same cell ---")
+        r = run_cell(
+            kc,
+            'nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n'
+            'gnuplot y x --output="relative plot.png"\n'
+            f'set workdir "{workdir}"',
+        )
+        check("relative plot executed", r["status"] == "ok", r)
+        check("relative plot displayed",
+              any("image/png" in d for d in r["images"]), r["errors"])
+        check("relative plot survived in original workdir",
+              (custom / "relative plot.png").is_file())
+        r = run_cell(kc, 'printf "%s\\n", $workdir')
+        text = (r["stdout"] + " ".join(r["results"])).strip()
+        check("final workdir preserved",
+              os.path.realpath(text) == os.path.realpath(workdir), text)
+
+        print("--- 26. explicit absolute image path is preserved ---")
+        absolute = custom / "absolute plot.svg"
+        r = run_cell(kc, f'gnuplot y x --with-lines --output="{absolute}"')
+        check("absolute plot executed", r["status"] == "ok", r)
+        check("absolute plot displayed",
+              any("image/svg+xml" in d for d in r["images"]), r["errors"])
+        check("absolute plot survived", absolute.is_file())
+
+        print("--- 27. existing images are not redisplayed by unrelated cells ---")
+        r = run_cell(kc, 'if 0\n  gnuplot y x --output="scatter.png"\nendif')
+        check("skipped plot status", r["status"] == "ok", r)
+        check("skipped plot not displayed", not r["images"], r["images"])
+        r = run_cell(kc, "scalar unrelated = 1")
+        check("no stale inline images", not r["images"], r["images"])
+
+        print("--- 28. automatic plot from a function defined in another cell ---")
+        r = run_cell(kc, "%plot --format=svg")
+        r = run_cell(
+            kc,
+            "function void auto_plot(series yy, series xx)\n"
+            "  gnuplot yy xx --with-lines\n"
+            "end function",
+        )
+        check("auto_plot defined", r["status"] == "ok", r)
+        check("definition does not display a plot", not r["images"], r["images"])
+        for call in range(2):
+            r = run_cell(kc, "auto_plot(y, x)")
+            check(f"auto_plot call {call + 1} status", r["status"] == "ok", r)
+            check(f"auto_plot call {call + 1} displayed",
+                  any("image/svg+xml" in d for d in r["images"]), r["errors"])
+        r = run_cell(kc, "scalar after_plot = 1")
+        check("automatic plot does not leak into next cell", not r["images"])
+
+        print("--- 29. explicitly named plot from a persistent function ---")
+        r = run_cell(
+            kc,
+            "function void named_plot(series yy, series xx)\n"
+            '  gnuplot yy xx --output="function.png"\n'
+            "end function",
+        )
+        check("named_plot defined", r["status"] == "ok", r)
+        check("named_plot definition has no image", not r["images"])
+        r = run_cell(kc, f'set workdir "{custom}"\nnamed_plot(y, x)')
+        check("named_plot call status", r["status"] == "ok", r)
+        check("named_plot displayed",
+              any("image/png" in d for d in r["images"]), r["errors"])
+        check("named_plot file survived", (custom / "function.png").is_file())
+
         print(f"\n=== {passed} passed, {failed} failed ===")
         return 0 if failed == 0 else 1
     finally:
         kc.stop_channels()
-        km.shutdown_kernel(now=True)
+        km.shutdown_kernel()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="gretl_kernel_e2e_") as tmp:
+        return _run_tests(Path(tmp))
 
 
 if __name__ == "__main__":
