@@ -24,7 +24,8 @@ function Invoke-TestPython {
 
 $Wheel = (Resolve-Path -LiteralPath $Wheel).Path
 $Sdist = (Resolve-Path -LiteralPath $Sdist).Path
-$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop |
+    Select-Object -First 1).Source
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("gretl-release-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $work | Out-Null
 $envNames = @("PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE", "JUPYTER_PATH")
