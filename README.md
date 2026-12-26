@@ -18,8 +18,9 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 * A Jupyter frontend, such as JupyterLab or Jupyter Notebook, installed separately.
 * **gretl 2026e or later**, with a working `gretlcli` on `PATH`.
   Override the location with the `GRETLCLI_EXECUTABLE` environment variable.
-  On macOS, if neither is available, the kernel checks the standard
-  `/Applications/Gretl.app/Contents/Resources/bin/gretlcli` location.
+  On macOS, the kernel also supports the standard Gretl.app bundle
+  at `/Applications/Gretl.app/Contents/Resources/bin/`, preferring the
+  `gretlcli.sh` launcher when available.
   Check the installed version with `gretlcli --version`. Distribution packages
   may be older than the required version.
   Development builds such as `2026e-git` must include the upstream fix that
@@ -38,17 +39,21 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
   (including its `bin` subdirectory). For explicitly named image files,
   gretl itself must also be configured with a valid gnuplot executable.
 
-Native Windows (without WSL) and Linux have been tested with gretl 2026e-git
-including the required fixes, using Python 3.14 and 3.12, respectively.
-Other Python versions and POSIX platforms have not undergone the same
-integration test campaign.
+Cross-platform integration testing with gretl 2026e-git,
+including the required upstream fixes, has covered:
+
+- Linux (Debian, x86-64), Python 3.12.
+- Native Windows (x86-64), Python 3.14.
+- macOS Catalina (x86-64), Python 3.11.
+
+Other configurations have not undergone the same integration test campaign.
 
 ## Install
 
-For a published release, install from PyPI:
+For the 0.1.0rc1 pre-release, once published on PyPI:
 
 ```bash
-python -m pip install gretl_kernel
+python -m pip install --pre gretl_kernel==0.1.0rc1
 python -m gretl_kernel.install        # register the kernelspec
 ```
 
@@ -262,7 +267,15 @@ those must be installed separately as described above.
 
 ## Changelog
 
-### 0.1.0
+### 0.1.0rc1
+
+* First release candidate for PyPI.
+* Added automatic discovery of the macOS Gretl.app bundle.
+* Restored contextual Hansl help.
+* Fixed kernel shutdown ordering to work around an ipykernel/ZeroMQ
+  race condition (ipython/ipykernel#1569).
+* Added cross-platform wheel validation with explicit kernel exit-code
+  checks.
 
 * Added native Windows support using pipe-based communication with gretlcli,
   automatic detection of the Windows gnuplot executable and message-mode
@@ -287,6 +300,11 @@ those must be installed separately as described above.
   never overridden), which also meant the crash-recovery path for an
   unexpectedly-terminated `gretlcli` process didn't actually start a fresh
   one. Both now correctly drop and lazily recreate the session.
+
+## Authors
+
+- Artur Tarassow
+- Marcin Błażejowski
 
 ## License
 
