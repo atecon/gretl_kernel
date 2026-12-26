@@ -18,6 +18,8 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 * A Jupyter frontend, such as JupyterLab or Jupyter Notebook, installed separately.
 * **gretl 2026e or later**, with a working `gretlcli` on `PATH`.
   Override the location with the `GRETLCLI_EXECUTABLE` environment variable.
+  On macOS, if neither is available, the kernel checks the standard
+  `/Applications/Gretl.app/Contents/Resources/bin/gretlcli` location.
   Check the installed version with `gretlcli --version`. Distribution packages
   may be older than the required version.
   Development builds such as `2026e-git` must include the upstream fix that
@@ -29,7 +31,9 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
   have the correct version string but lack this change, and are not supported.
   In particular, validate development builds before relying on them.
 * For inline plots, install gnuplot with SVG and PNG (pngcairo) terminals.
-  On POSIX, the kernel uses `gnuplot` on `PATH`. On Windows it accepts
+  On POSIX, the kernel uses `gnuplot` on `PATH`; on macOS it also checks
+  `/Applications/Gretl.app/Contents/Resources/bin/gnuplot` when needed.
+  On Windows it accepts
   `gnuplot.exe` or `wgnuplot.exe` on `PATH` or beside the gretl executable
   (including its `bin` subdirectory). For explicitly named image files,
   gretl itself must also be configured with a valid gnuplot executable.

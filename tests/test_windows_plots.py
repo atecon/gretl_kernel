@@ -10,6 +10,7 @@ from gretl_kernel.kernel import GretlKernel
 
 class WindowsPlotTests(unittest.TestCase):
     @patch("gretl_kernel.kernel._WINDOWS", False)
+    @patch("gretl_kernel.kernel._MACOS", False)
     def test_posix_command_unchanged(self):
         self.assertEqual(GretlKernel._gnuplot_command(None), "gnuplot")
 

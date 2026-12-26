@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import traceback
@@ -40,6 +41,8 @@ from metakernel.replwrap import REPLWrapper
 from ._version import __version__
 
 _WINDOWS = os.name == "nt"
+_MACOS = sys.platform == "darwin"
+_MACOS_BUNDLE_BIN = "/Applications/Gretl.app/Contents/Resources/bin"
 
 #: Unique end-of-output marker.  Must not appear in ordinary gretl output.
 PROMPT_MARKER = "GRETL_KERNEL_PROMPT_a7f3c91e"
@@ -186,8 +189,11 @@ class GretlKernel(ProcessMetaKernel):
     @property
     def executable(self) -> str:
         if self._executable is None:
-            exe = os.environ.get("GRETLCLI_EXECUTABLE") or "gretlcli"
+            override = os.environ.get("GRETLCLI_EXECUTABLE")
+            exe = override or "gretlcli"
             path = shutil.which(exe)
+            if not path and _MACOS and not override:
+                path = shutil.which(f"{_MACOS_BUNDLE_BIN}/gretlcli")
             if not path:
                 raise RuntimeError(
                     f"Could not find {exe!r} on PATH. Install gretl (the "
@@ -635,9 +641,18 @@ class GretlKernel(ProcessMetaKernel):
         return "png" if self.plot_settings.get("format") == "png" else _DEFAULT_PLOT_FORMAT
 
     def _gnuplot_command(self) -> str:
-        """Locate a Windows renderer, leaving the POSIX command unchanged."""
+        """Locate the renderer, including standard application-bundle paths."""
         if not _WINDOWS:
-            return "gnuplot"
+            if not _MACOS:
+                return "gnuplot"
+            executable = shutil.which("gnuplot") or shutil.which(
+                f"{_MACOS_BUNDLE_BIN}/gnuplot"
+            )
+            if executable:
+                return executable
+            raise FileNotFoundError(
+                f"Cannot find gnuplot on PATH or in {_MACOS_BUNDLE_BIN}"
+            )
         for name in ("gnuplot", "wgnuplot"):
             executable = shutil.which(name)
             if executable:
