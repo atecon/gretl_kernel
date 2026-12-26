@@ -550,7 +550,7 @@ class GretlKernel(ProcessMetaKernel):
         raw = raw.replace(PROMPT_MARKER, "")
         out_lines = []
         for line in raw.split("\n"):
-            if sentinel in line:
+            if sentinel and sentinel in line:
                 continue
             # gretl prints a bare prompt around script execution; and on error
             # it echoes the failing line prefixed with "? ".

@@ -258,7 +258,7 @@ those must be installed separately as described above.
 
 ## Changelog
 
-### Unreleased
+### 0.1.0
 
 * Added native Windows support using pipe-based communication with gretlcli,
   automatic detection of the Windows gnuplot executable and message-mode
