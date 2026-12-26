@@ -1,7 +1,6 @@
 """Entry point: python -m gretl_kernel -f {connection_file}"""
 
-from ipykernel.kernelapp import IPKernelApp
-
+from .app import GretlKernelApp
 from .kernel import GretlKernel
 
-IPKernelApp.launch_instance(kernel_class=GretlKernel)
+GretlKernelApp.launch_instance(kernel_class=GretlKernel)

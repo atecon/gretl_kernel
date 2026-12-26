@@ -8,7 +8,7 @@ import time
 import psutil
 from jupyter_client.manager import KernelManager
 
-from e2e_test import run_cell
+from e2e_test import run_cell, shutdown_kernel
 
 
 def children(pid):
@@ -107,9 +107,9 @@ def main():
                 check('one new plot directory', len(plot_dirs()) == 1 and not (plot_dirs() & dirs), plot_dirs())
                 check('user dataset preserved', (work / f'lifecycle_{i}.gdt').is_file())
             print('--- graceful shutdown ---', flush=True)
-            kc.stop_channels()
+            returncode = shutdown_kernel(km, kc)
             kc = None
-            km.shutdown_kernel(now=False)
+            check('kernel exited cleanly', returncode == 0, returncode)
             check('kernel process gone', wait_for(lambda: gone(kernel_pid)), kernel_pid)
             check('all observed gretlcli processes gone', wait_for(lambda: all(gone(p) for p in seen)), seen)
             check('private plot directories removed', not plot_dirs(), plot_dirs())

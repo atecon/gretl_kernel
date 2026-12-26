@@ -62,6 +62,21 @@ def run_cell(kc, code, timeout=60):
     }
 
 
+def shutdown_kernel(km, kc, *, completed=True):
+    """Shut down a local kernel and retain its actual process exit status."""
+    # LocalProvisioner.wait() can discard the Popen object during shutdown.
+    process = km.provisioner.process
+    try:
+        print(f"Shutting down kernel PID {process.pid}", flush=True)
+        # Keep client channels alive until the kernel has finished shutting down.
+        km.shutdown_kernel(now=not completed)
+        returncode = process.poll()
+        print(f"Kernel PID {process.pid} exit code: {returncode}", flush=True)
+        return returncode
+    finally:
+        kc.stop_channels()
+
+
 def _run_tests(workdir):
     km = KernelManager(kernel_name="gretl")
     km.start_kernel(cwd=str(workdir))
@@ -396,11 +411,11 @@ def _run_tests(workdir):
               any("image/png" in d for d in r["images"]), r["errors"])
         check("named_plot file survived", (custom / "function.png").is_file())
 
-        print(f"\n=== {passed} passed, {failed} failed ===")
-        return 0 if failed == 0 else 1
     finally:
-        kc.stop_channels()
-        km.shutdown_kernel()
+        returncode = shutdown_kernel(km, kc)
+    check("kernel exited cleanly", returncode == 0, returncode)
+    print(f"\n=== {passed} passed, {failed} failed ===")
+    return 0 if failed == 0 else 1
 
 
 def main():

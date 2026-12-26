@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from jupyter_client import KernelManager
 
-from e2e_test import run_cell
+from e2e_test import run_cell, shutdown_kernel
 
 
 def main():
@@ -57,8 +57,8 @@ def main():
             check("temporary cell scripts removed",
                   not list(workdir.glob("gretl_cell_*.inp")), list(workdir.iterdir()))
         finally:
-            kc.stop_channels()
-            km.shutdown_kernel(now=False)
+            returncode = shutdown_kernel(km, kc)
+        check("kernel exited cleanly", returncode == 0, returncode)
         print(f"\n=== {passed} passed, 0 failed ===")
 
 

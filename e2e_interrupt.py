@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import psutil
 from jupyter_client import KernelManager
 
-from e2e_test import run_cell
+from e2e_test import run_cell, shutdown_kernel
 
 
 def main():
@@ -97,8 +97,7 @@ def main():
                 observed.extend(gretl_processes(km.provisioner.pid))
             except psutil.NoSuchProcess:
                 pass
-            kc.stop_channels()
-            km.shutdown_kernel(now=not completed)
+            returncode = shutdown_kernel(km, kc, completed=completed)
             if not completed:
                 for p in observed:
                     if p.is_running():
@@ -108,6 +107,7 @@ def main():
                         except psutil.NoSuchProcess:
                             pass
 
+        check("kernel exited cleanly", returncode == 0, returncode)
         check("all observed gretlcli processes gone", all(not p.is_running() for p in observed))
         check("private plot dirs removed", not list(root.glob("gretl_kernel_plots_*")))
         check("cell scripts removed", not list(root.glob("gretl_cell_*.inp")))

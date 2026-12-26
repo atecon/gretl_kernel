@@ -192,8 +192,15 @@ class GretlKernel(ProcessMetaKernel):
             override = os.environ.get("GRETLCLI_EXECUTABLE")
             exe = override or "gretlcli"
             path = shutil.which(exe)
-            if not path and _MACOS and not override:
-                path = shutil.which(f"{_MACOS_BUNDLE_BIN}/gretlcli")
+            if _MACOS and not override:
+                bundled = f"{_MACOS_BUNDLE_BIN}/gretlcli"
+                # The launcher sets GRETL_HOME and the bundled renderer's
+                # environment. Prefer it to the raw application binary,
+                # including when PATH exposes that binary via a symlink.
+                if not path:
+                    path = shutil.which(bundled + ".sh") or shutil.which(bundled)
+                elif os.path.realpath(path) == os.path.realpath(bundled):
+                    path = shutil.which(bundled + ".sh") or path
             if not path:
                 raise RuntimeError(
                     f"Could not find {exe!r} on PATH. Install gretl (the "
