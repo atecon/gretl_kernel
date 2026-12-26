@@ -14,7 +14,8 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
 
 ## Requirements
 
-* Python 3.9+
+* Python 3.11+ (MetaKernel 1.0.7 or later).
+* A Jupyter frontend, such as JupyterLab or Jupyter Notebook, installed separately.
 * **gretl 2026e or later**, with a working `gretlcli` on `PATH`.
   Override the location with the `GRETLCLI_EXECUTABLE` environment variable.
   Check the installed version with `gretlcli --version`. Distribution packages
@@ -23,19 +24,32 @@ Built on [MetaKernel](https://github.com/Calysto/metakernel)'s
   suppresses the dataset replacement confirmation when executing scripts via
   `run` (the `!runit` condition in `maybe_abort_open()`). The release string
   alone cannot distinguish development builds before and after that fix.
-* `gnuplot` on `PATH` if you want inline plots.
+* For native Windows, the gretl build must also support redirected stdin/stdout
+  without readline's terminal editing and input echo. Older Windows builds may
+  have the correct version string but lack this change, and are not supported.
+  In particular, validate development builds before relying on them.
+* For inline plots, install gnuplot with SVG and PNG (pngcairo) terminals.
+  On POSIX, the kernel uses `gnuplot` on `PATH`. On Windows it accepts
+  `gnuplot.exe` or `wgnuplot.exe` on `PATH` or beside the gretl executable
+  (including its `bin` subdirectory). For explicitly named image files,
+  gretl itself must also be configured with a valid gnuplot executable.
+
+Native Windows (without WSL) and Linux have been tested with gretl 2026e-git
+including the required fixes, using Python 3.14 and 3.12, respectively.
+Other Python versions and POSIX platforms have not undergone the same
+integration test campaign.
 
 ## Install
 
-`gretl_kernel` is not yet published on PyPI. Once it is, installation will
-simply be:
+For a published release, install from PyPI:
 
 ```bash
 python -m pip install gretl_kernel
 python -m gretl_kernel.install        # register the kernelspec
 ```
 
-Until then, install from a local clone of this repository:
+For development versions, or before the first PyPI release, install from a
+local clone of this repository:
 
 ```bash
 git clone https://github.com/atecon/gretl_kernel.git
@@ -59,7 +73,42 @@ from one environment (a virtualenv, pyenv, conda, etc.) with a `python` from
 another is the most common cause of installs silently succeeding but the
 kernel command failing afterward.
 
-Then pick **gretl (hansl)** from Jupyter's kernel list.
+Then pick **gretl (hansl)** from Jupyter's kernel list. If the kernel is
+installed in a virtual environment used to launch Jupyter, you can register
+it just in that environment with:
+
+```bash
+python -m gretl_kernel.install --sys-prefix
+```
+
+For example, to install and launch JupyterLab in the same environment:
+
+```bash
+python -m pip install jupyterlab
+python -m jupyterlab
+```
+
+### Native Windows (PowerShell)
+
+Install gretl and gnuplot first, and verify that the executables are accessible.
+If gretl is not on `PATH`, specify its actual location before launching Jupyter:
+
+```powershell
+$env:GRETLCLI_EXECUTABLE = "C:\Program Files\gretl\gretlcli.exe"
+& $env:GRETLCLI_EXECUTABLE --version
+Get-Command gnuplot.exe, wgnuplot.exe -ErrorAction SilentlyContinue
+python -m gretl_kernel.install --sys-prefix
+```
+
+Adjust the example path to your installation. The environment variable applies
+to the current PowerShell session and its child processes. If neither gnuplot
+command is on `PATH`, the kernel also looks in the gretl installation locations
+listed under Requirements. Check gretl's own gnuplot configuration (the Hansl
+accessor `$gnuplot`) if explicitly named PNG or SVG files fail to render.
+
+The Windows transport uses pipes instead of a POSIX pseudo-terminal. It
+registers a message-mode interrupt handler, so reinstall the kernelspec when
+upgrading from a kernel registered before Windows support was added.
 
 ### Troubleshooting: `ModuleNotFoundError: No module named 'gretl_kernel'`
 
@@ -114,8 +163,8 @@ with no gretl-specific glue — a few of the most useful for hansl work:
 
 * **`%run script.inp`** — run a standalone hansl script through the same
   pipeline as a notebook cell (plot capture, error handling, everything).
-* **`%shell` / `!`** — a persistent bash shell, separate from the `gretlcli`
-  session (e.g. `%shell ls *.gdt`).
+* **`%shell` / `!`** — a persistent bash shell (where bash is available),
+  separate from the `gretlcli` session (e.g. `%shell ls *.gdt`).
 * **`%%time`** — report wall-clock time for a cell, handy around a slow
   estimation or loop.
 * **`%macro` / `%%macro`** — record a reusable snippet of hansl code under a
@@ -164,13 +213,63 @@ were determined empirically against gretl 2023c and drive the design:
   machine-readable error channel.
 * No dedicated hansl CodeMirror mode exists, so `octave` is used as the closest
   approximation for syntax highlighting.
-* Interrupting a long-running estimation relies on `SIGINT` reaching
-  `gretlcli`; behaviour on Windows is untested.
+* Interrupting a running Hansl cell on Windows terminates its gretlcli
+  process and resets the Hansl session. All unsaved in-memory state is lost,
+  but user files are not removed by the kernel. On POSIX the kernel attempts
+  to interrupt and resynchronize the existing session; if gretlcli exits
+  or its prompt cannot be recovered, the kernel resets the session instead.
+  In either reset case, the next cell starts a fresh session and the
+  interruption error explicitly reports the loss of state.
+* Interrupt handling is for a running Hansl command. Blocking external
+  programs launched by a script or plotting renderer are not covered by
+  the interruption integration test.
+
+## Development and testing
+
+With a working gretl and gnuplot installation, install test dependencies,
+register the kernel, and run the test suites from the repository root:
+
+```bash
+python -m pip install ".[test]"
+python -m gretl_kernel.install --sys-prefix
+python -m unittest discover -s tests -v
+python e2e_transport.py
+python e2e_test.py
+python e2e_lifecycle.py
+python e2e_interrupt.py
+```
+
+The same commands can be used in PowerShell. These tests cover the
+Jupyter wire protocol, persistent state, Unicode and locale handling, inline
+plots, working directories and preservation of user files, process cleanup,
+and interruption. The process checks use psutil.
+
+For a release build, use a clean checkout (or exclude local development
+artifacts) and run:
+
+```bash
+python -m pip install build twine
+python -m build
+python -m twine check --strict dist/*
+```
+
+The wheel contains the Python kernel, not native gretl or gnuplot executables;
+those must be installed separately as described above.
 
 ## Changelog
 
 ### Unreleased
 
+* Added native Windows support using pipe-based communication with gretlcli,
+  automatic detection of the Windows gnuplot executable and message-mode
+  interrupts.
+* Fixed locale-dependent diagnostics and decimal separators, UTF-8 script
+  encoding, and executable or script paths containing spaces.
+* Preserved the session working directory and explicitly named images across
+  cells, while keeping automatic plots private to the kernel session.
+* Added version validation, lifecycle cleanup and cross-platform regression
+  tests; failed interrupt recovery now resets the session instead of leaving
+  an unusable wrapper.
 * Plots from plot-producing commands with no explicit `--output=`/`--plot=`
   (e.g. bare `gnuplot y x`, `freq x`) now render inline instead of opening an
   external gnuplot window.

@@ -1,10 +1,11 @@
-"""Linux lifecycle regression tests using a real Jupyter kernel and /proc."""
+"""Portable lifecycle regression tests using a real Jupyter kernel and psutil."""
 
 import os
 from pathlib import Path
 import tempfile
 import time
 
+import psutil
 from jupyter_client.manager import KernelManager
 
 from e2e_test import run_cell
@@ -12,23 +13,22 @@ from e2e_test import run_cell
 
 def children(pid):
     """Return direct gretlcli children, identified by executable name."""
-    path = Path(f'/proc/{pid}/task/{pid}/children')
     try:
-        pids = path.read_text().split()
-    except FileNotFoundError:
+        processes = psutil.Process(pid).children(recursive=True)
+    except psutil.NoSuchProcess:
         return set()
     result = set()
-    for child in pids:
+    for child in processes:
         try:
-            if Path(f'/proc/{child}/comm').read_text().strip() == 'gretlcli':
-                result.add(int(child))
-        except FileNotFoundError:
+            if child.name().lower() in ("gretlcli", "gretlcli.exe"):
+                result.add(child.pid)
+        except psutil.NoSuchProcess:
             pass
     return result
 
 
 def gone(pid):
-    return not Path(f'/proc/{pid}').exists()
+    return not psutil.pid_exists(pid)
 
 
 def wait_for(predicate, timeout=15):
@@ -41,8 +41,6 @@ def wait_for(predicate, timeout=15):
 
 
 def main():
-    if not Path('/proc/self/task').is_dir():
-        raise SystemExit('This lifecycle test requires Linux /proc.')
     passed = failed = 0
 
     def check(label, ok, detail=''):
@@ -68,7 +66,11 @@ def main():
             return list(scratch.glob('gretl_cell_*.inp'))
 
         try:
-            km.start_kernel(cwd=str(work), env={**os.environ, 'TMPDIR': str(scratch)})
+            km.start_kernel(
+                cwd=str(work),
+                env={**os.environ, 'TMPDIR': str(scratch),
+                     'TEMP': str(scratch), 'TMP': str(scratch)},
+            )
             kernel_pid = km.provisioner.pid
             kc = km.client()
             kc.start_channels()
@@ -105,6 +107,8 @@ def main():
                 check('one new plot directory', len(plot_dirs()) == 1 and not (plot_dirs() & dirs), plot_dirs())
                 check('user dataset preserved', (work / f'lifecycle_{i}.gdt').is_file())
             print('--- graceful shutdown ---', flush=True)
+            kc.stop_channels()
+            kc = None
             km.shutdown_kernel(now=False)
             check('kernel process gone', wait_for(lambda: gone(kernel_pid)), kernel_pid)
             check('all observed gretlcli processes gone', wait_for(lambda: all(gone(p) for p in seen)), seen)

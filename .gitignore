@@ -9,6 +9,9 @@ __pycache__/
 *.py[cod]
 *.pyc
 
+# Local virtual environments
+.venv/
+
 # Python packaging artifacts
 *.egg-info/
 .eggs/

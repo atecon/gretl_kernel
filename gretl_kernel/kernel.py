@@ -19,20 +19,27 @@ Architecture notes (all empirically verified against gretlcli 2023c):
 from __future__ import annotations
 
 import glob
+import inspect
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import traceback
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pexpect
+from pexpect.popen_spawn import PopenSpawn
 from IPython.display import Image, SVG
 from metakernel import ExceptionWrapper, ProcessMetaKernel
 from metakernel.replwrap import REPLWrapper
 
 from ._version import __version__
+
+_WINDOWS = os.name == "nt"
 
 #: Unique end-of-output marker.  Must not appear in ordinary gretl output.
 PROMPT_MARKER = "GRETL_KERNEL_PROMPT_a7f3c91e"
@@ -141,6 +148,14 @@ class GretlKernel(ProcessMetaKernel):
     _language_version = None
     _plot_tmpdir = None
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # The Jupyter control channel can interrupt the shell thread while
+        # it is waiting for gretlcli's output.
+        self._windows_exec_lock = threading.Lock()
+        self._windows_active_proc = None
+        self._windows_interrupted = False
+        super().__init__(*args, **kwargs)
+
     @property
     def language_info(self) -> dict[str, Any]:  # type: ignore[override]
         return {
@@ -219,14 +234,33 @@ class GretlKernel(ProcessMetaKernel):
         env["LC_ALL"] = "C"
         env["LANGUAGE"] = "C"
 
-        child = pexpect.spawnu(
-            self.executable,
-            args=["-q"],
-            encoding="utf-8",
-            codec_errors="ignore",
-            echo=False,
-            env=env,
-        )
+        if _WINDOWS:
+            # Native Windows has no POSIX pty. A pipe-based child requires
+            # gretlcli to bypass readline when stdin/stdout are redirected.
+            child = PopenSpawn(
+                [self.executable, "-q"],
+                encoding="utf-8",
+                codec_errors="ignore",
+                env=env,
+            )
+            # REPLWrapper must not attempt terminal echo control on pipes.
+            child.echo = False
+            # Never include the complete marker in the command itself.
+            # This prevents echoed input from being mistaken for output.
+            i = len(PROMPT_MARKER) // 2
+            prompt_emit_cmd = (
+                f'printf "%s%s\\n", "{PROMPT_MARKER[:i]}", "{PROMPT_MARKER[i:]}"'
+            )
+        else:
+            child = pexpect.spawnu(
+                self.executable,
+                args=["-q"],
+                encoding="utf-8",
+                codec_errors="ignore",
+                echo=False,
+                env=env,
+            )
+            prompt_emit_cmd = f'printf "{PROMPT_MARKER}\\n"'
         # Consume the banner and first native prompt.
         child.expect(NATIVE_PROMPT, timeout=30)
 
@@ -246,14 +280,89 @@ class GretlKernel(ProcessMetaKernel):
             child,
             PROMPT_MARKER,
             None,
-            prompt_emit_cmd=f'printf "{PROMPT_MARKER}\\n"',
+            prompt_emit_cmd=prompt_emit_cmd,
         )
-        wrapper.child.delaybeforesend = None
+        if not _WINDOWS:
+            wrapper.child.delaybeforesend = None
         return wrapper
 
     # ------------------------------------------------------------------
     # Execution
     # ------------------------------------------------------------------
+    def _request_windows_interrupt(self) -> None:
+        """Terminate only the gretlcli process executing the current cell."""
+        with self._windows_exec_lock:
+            proc = self._windows_active_proc
+            if proc is None or proc.poll() is not None:
+                return
+            self._windows_interrupted = True
+            try:
+                proc.terminate()
+            except OSError:
+                # The process may have exited concurrently with the request.
+                if proc.poll() is None:
+                    self._windows_interrupted = False
+                    raise
+
+    async def interrupt_request(self, stream, ident, parent):
+        """Handle message-mode interrupts on Windows via the control channel."""
+        if not _WINDOWS:
+            result = super().interrupt_request(stream, ident, parent)
+            if inspect.isawaitable(result):
+                await result
+            return
+        if not self.session:
+            return
+        content = {"status": "ok"}
+        try:
+            self._request_windows_interrupt()
+        except OSError as exc:
+            content = {
+                "status": "error",
+                "ename": type(exc).__name__,
+                "evalue": str(exc),
+                "traceback": traceback.format_exc().splitlines(),
+            }
+        self.session.send(stream, "interrupt_reply", content, parent, ident=ident)
+
+    def _run_repl_command(self, command: str) -> str:
+        if not _WINDOWS:
+            return self.wrapper.run_command(command, timeout=None)
+
+        with self._windows_exec_lock:
+            self._windows_active_proc = self.wrapper.child.proc
+            self._windows_interrupted = False
+        try:
+            return self.wrapper.run_command(command, timeout=None)
+        finally:
+            # When the control thread terminates gretlcli, PopenSpawn sees
+            # EOF (or a broken pipe) rather than a Python KeyboardInterrupt.
+            # Translate the requested interruption on the execution thread;
+            # only that thread should reset the wrapper and private files.
+            with self._windows_exec_lock:
+                interrupted = self._windows_interrupted
+                self._windows_active_proc = None
+                self._windows_interrupted = False
+            if interrupted:
+                raise KeyboardInterrupt from None
+
+    def _recover_interrupt(self) -> ExceptionWrapper:
+        if not _WINDOWS:
+            try:
+                self.wrapper.interrupt()
+            except (pexpect.EOF, pexpect.TIMEOUT, OSError):
+                # Some gretlcli versions exit on SIGINT, or cannot recover
+                # their prompt. Never leave a dead/desynchronized wrapper.
+                pass
+            else:
+                return ExceptionWrapper("KeyboardInterrupt", "Execution interrupted", [])
+        self.restart_kernel()
+        return ExceptionWrapper(
+            "KeyboardInterrupt",
+            "Execution interrupted; gretl session reset (previous state lost)",
+            [],
+        )
+
     def do_execute_direct(self, code: str, silent: bool = False) -> Any:
         code = code.strip()
         if not code:
@@ -281,10 +390,13 @@ class GretlKernel(ProcessMetaKernel):
             script = self._build_script(code, sentinel, plot_dir)
             script_path = self._write_script(script)
             try:
-                raw = self.wrapper.run_command(f"run {script_path}", timeout=None)
+                # Forward slashes are accepted by hansl on Windows; quoting
+                # is necessary when a temporary directory contains spaces.
+                raw = self._run_repl_command(
+                    f'run "{Path(script_path).as_posix()}"'
+                )
             except KeyboardInterrupt:
-                self.wrapper.interrupt()
-                return ExceptionWrapper("KeyboardInterrupt", "Execution interrupted", [])
+                return self._recover_interrupt()
             except pexpect.EOF:
                 self.restart_kernel()
                 return ExceptionWrapper(
@@ -374,7 +486,7 @@ class GretlKernel(ProcessMetaKernel):
             if not options:
                 counter += 1
                 opt = "output" if match.group(1) in _OUTPUT_OPT_CMDS else "plot"
-                path = os.path.join(plot_dir, f"gretl_plot_{plot_id}_{counter:03d}.gp")
+                path = (Path(plot_dir) / f"gretl_plot_{plot_id}_{counter:03d}.gp").as_posix()
                 line = f'{line[:end].rstrip()} --{opt}="{path}"'
                 if comment:
                     line += " " + comment.group()
@@ -428,7 +540,7 @@ class GretlKernel(ProcessMetaKernel):
 
     def _write_script(self, script: str) -> str:
         fd, path = tempfile.mkstemp(suffix=".inp", prefix="gretl_cell_")
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(script)
         return path
 
@@ -443,7 +555,9 @@ class GretlKernel(ProcessMetaKernel):
             # gretl prints a bare prompt around script execution; and on error
             # it echoes the failing line prefixed with "? ".
             stripped = line.lstrip()
-            if _PROMPT_NOISE.match(stripped):
+            if _PROMPT_NOISE.match(stripped) or (
+                _WINDOWS and re.fullmatch(r"(?:\?\s*)+", stripped)
+            ):
                 continue
             if stripped.startswith("? "):
                 line = stripped[2:]
@@ -520,6 +634,23 @@ class GretlKernel(ProcessMetaKernel):
         """Read the %plot magic's --format setting, defaulting to svg."""
         return "png" if self.plot_settings.get("format") == "png" else _DEFAULT_PLOT_FORMAT
 
+    def _gnuplot_command(self) -> str:
+        """Locate a Windows renderer, leaving the POSIX command unchanged."""
+        if not _WINDOWS:
+            return "gnuplot"
+        for name in ("gnuplot", "wgnuplot"):
+            executable = shutil.which(name)
+            if executable:
+                return executable
+        # A Windows gretl installation may not put gnuplot itself on PATH.
+        directory = Path(self.executable).parent
+        for parent in (directory, directory / "bin"):
+            for name in ("gnuplot.exe", "wgnuplot.exe"):
+                executable = shutil.which(str(parent / name))
+                if executable:
+                    return executable
+        raise FileNotFoundError("Cannot find gnuplot.exe or wgnuplot.exe")
+
     def _render_dumped_scripts(self, plot_dir: str) -> None:
         """Render any bare .gp scripts dumped by _autoinject_plot_output at
         the exact requested size, by driving gnuplot directly.
@@ -547,12 +678,17 @@ class GretlKernel(ProcessMetaKernel):
                     body = fh.read()
                 header = (
                     f"set term {term} size {w},{h} noenhanced\n"
-                    f'set output "{target}"\n'
+                    f'set output "{Path(target).as_posix()}"\n'
                 )
                 with open(gp_path, "w", encoding="utf-8") as fh:
                     fh.write(header + body)
+                    if _WINDOWS:
+                        # Flush the output and exit the Windows GUI build
+                        # of gnuplot without displaying an interactive plot.
+                        fh.write("\nunset output\nexit\n")
                 proc = subprocess.run(
-                    ["gnuplot", gp_path], capture_output=True, text=True
+                    [self._gnuplot_command(), gp_path],
+                    capture_output=True, encoding="utf-8", errors="replace"
                 )
                 if proc.returncode != 0:
                     self.Error(
@@ -598,7 +734,7 @@ class GretlKernel(ProcessMetaKernel):
         is silently swallowed -- only Display()-based side effects like
         inline plots survive %run.
         """
-        with open(filename) as f:
+        with open(filename, encoding="utf-8") as f:
             code = f.read()
         retval = self.do_execute_direct(code)
         if isinstance(retval, ExceptionWrapper):

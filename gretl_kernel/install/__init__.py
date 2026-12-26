@@ -24,6 +24,8 @@ KERNEL_JSON = {
     "language": "hansl",
     "metadata": {"debugger": False},
 }
+if os.name == "nt":
+    KERNEL_JSON["interrupt_mode"] = "message"
 
 
 def _write_kernelspec(target_dir: str) -> None:

@@ -23,19 +23,20 @@ class GretlVersionTests(unittest.TestCase):
     def test_version_gate_precedes_repl_spawn(self):
         kernel = Mock()
         kernel._detect_version.return_value = "2026d"
-        with patch("gretl_kernel.kernel.pexpect.spawnu") as spawn:
+        with patch("gretl_kernel.kernel.pexpect.spawnu", create=True) as spawn:
             with self.assertRaisesRegex(RuntimeError, r"Detected version: 2026d"):
                 GretlKernel.makeWrapper(kernel)
             spawn.assert_not_called()
         kernel._detect_version.assert_called_once_with()
 
+    @patch("gretl_kernel.kernel._WINDOWS", False)
     def test_supported_version_reaches_repl_spawn(self):
         kernel = Mock()
         kernel.executable = "/usr/local/bin/gretlcli"
         kernel._detect_version.return_value = "2026e-git"
         # Stop just before starting an actual process, after version validation.
         with patch("gretl_kernel.kernel.pexpect.spawnu",
-                   side_effect=RuntimeError("test stop")) as spawn:
+                   side_effect=RuntimeError("test stop"), create=True) as spawn:
             with self.assertRaisesRegex(RuntimeError, "test stop"):
                 GretlKernel.makeWrapper(kernel)
             spawn.assert_called_once()
@@ -45,7 +46,7 @@ class GretlVersionTests(unittest.TestCase):
         kernel = Mock()
         kernel._language_version = "2026e"
         kernel._detect_version.return_value = "2026d"
-        with patch("gretl_kernel.kernel.pexpect.spawnu") as spawn:
+        with patch("gretl_kernel.kernel.pexpect.spawnu", create=True) as spawn:
             with self.assertRaises(RuntimeError):
                 GretlKernel.makeWrapper(kernel)
             spawn.assert_not_called()

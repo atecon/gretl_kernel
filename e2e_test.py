@@ -89,9 +89,9 @@ def _run_tests(workdir):
         r = run_cell(kc, 'printf "%s\\n", $workdir')
         actual_workdir = (r["stdout"] + " ".join(r["results"])).strip()
         check("initial workdir is the kernel working directory",
-              os.path.realpath(actual_workdir) == os.path.realpath(workdir),
+              os.path.normcase(os.path.realpath(actual_workdir)) == os.path.normcase(os.path.realpath(workdir)),
               actual_workdir)
-        r = run_cell(kc, f'set workdir "{workdir}"')
+        r = run_cell(kc, f'set workdir "{workdir.as_posix()}"')
         check("set initial test workdir", r["status"] == "ok", r)
 
         print("--- 1. basic execution + output ---")
@@ -278,14 +278,14 @@ def _run_tests(workdir):
         check("new session usable", "111.0000" in text, text)
 
         print("--- 20. %run publishes a script's text output, not just its plot ---")
-        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_")
+        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_", dir=workdir)
         try:
             with os.fdopen(fd, "w") as fh:
                 fh.write(
                     "nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n"
                     "ols y const x\ngnuplot y x --with-lines\n"
                 )
-            r = run_cell(kc, f"%run {path}")
+            r = run_cell(kc, f"%run {Path(path).name}")
             text = r["stdout"] + " ".join(r["results"])
             # "const" is the literal hansl regressor name, so this check
             # is locale-independent (unlike the OLS table's other labels).
@@ -295,11 +295,11 @@ def _run_tests(workdir):
             os.unlink(path)
 
         print("--- 21. %run of a failing script reports status=error ---")
-        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_err_")
+        fd, path = tempfile.mkstemp(suffix=".inp", prefix="e2e_run_err_", dir=workdir)
         try:
             with os.fdopen(fd, "w") as fh:
                 fh.write("print nosuchvar_from_run\n")
-            r = run_cell(kc, f"%run {path}")
+            r = run_cell(kc, f"%run {Path(path).name}")
             check("%run error status", r["status"] == "error", r)
         finally:
             os.unlink(path)
@@ -312,7 +312,7 @@ def _run_tests(workdir):
         print("--- 23. relative data files survive across cells ---")
         custom = workdir / "custom directory"
         custom.mkdir()
-        r = run_cell(kc, f'set workdir "{workdir}"')
+        r = run_cell(kc, f'set workdir "{workdir.as_posix()}"')
         check("set workdir status", r["status"] == "ok", r)
         r = run_cell(kc, "nulldata 10\nseries x = normal()\nstore probe.gdt")
         check("store status", r["status"] == "ok", r)
@@ -321,12 +321,12 @@ def _run_tests(workdir):
         check("relative dataset can be reopened", r["status"] == "ok", r)
 
         print("--- 24. custom workdir persists across cells ---")
-        r = run_cell(kc, f'set workdir "{custom}"')
+        r = run_cell(kc, f'set workdir "{custom.as_posix()}"')
         check("set custom workdir status", r["status"] == "ok", r)
         r = run_cell(kc, 'printf "%s\\n", $workdir')
         text = (r["stdout"] + " ".join(r["results"])).strip()
         check("custom workdir persists",
-              os.path.realpath(text) == os.path.realpath(custom), text)
+              os.path.normcase(os.path.realpath(text)) == os.path.normcase(os.path.realpath(custom)), text)
         r = run_cell(kc, "store probe_custom.gdt")
         check("custom store status", r["status"] == "ok", r)
         check("custom dataset persisted", (custom / "probe_custom.gdt").is_file())
@@ -336,7 +336,7 @@ def _run_tests(workdir):
             kc,
             'nulldata 40\nseries x = normal()\nseries y = 2*x + normal()\n'
             'gnuplot y x --output="relative plot.png"\n'
-            f'set workdir "{workdir}"',
+            f'set workdir "{workdir.as_posix()}"',
         )
         check("relative plot executed", r["status"] == "ok", r)
         check("relative plot displayed",
@@ -346,11 +346,11 @@ def _run_tests(workdir):
         r = run_cell(kc, 'printf "%s\\n", $workdir')
         text = (r["stdout"] + " ".join(r["results"])).strip()
         check("final workdir preserved",
-              os.path.realpath(text) == os.path.realpath(workdir), text)
+              os.path.normcase(os.path.realpath(text)) == os.path.normcase(os.path.realpath(workdir)), text)
 
         print("--- 26. explicit absolute image path is preserved ---")
         absolute = custom / "absolute plot.svg"
-        r = run_cell(kc, f'gnuplot y x --with-lines --output="{absolute}"')
+        r = run_cell(kc, f'gnuplot y x --with-lines --output="{absolute.as_posix()}"')
         check("absolute plot executed", r["status"] == "ok", r)
         check("absolute plot displayed",
               any("image/svg+xml" in d for d in r["images"]), r["errors"])
@@ -390,7 +390,7 @@ def _run_tests(workdir):
         )
         check("named_plot defined", r["status"] == "ok", r)
         check("named_plot definition has no image", not r["images"])
-        r = run_cell(kc, f'set workdir "{custom}"\nnamed_plot(y, x)')
+        r = run_cell(kc, f'set workdir "{custom.as_posix()}"\nnamed_plot(y, x)')
         check("named_plot call status", r["status"] == "ok", r)
         check("named_plot displayed",
               any("image/png" in d for d in r["images"]), r["errors"])

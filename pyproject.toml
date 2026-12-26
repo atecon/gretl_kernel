@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.5"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,19 +7,21 @@ name = "gretl_kernel"
 dynamic = ["version"]
 description = "A Jupyter kernel for gretl's hansl scripting language"
 readme = "README.md"
-requires-python = ">=3.9"
-license = { text = "BSD-3-Clause" }
+requires-python = ">=3.11"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 authors = [{ name = "gretl_kernel contributors" }]
 keywords = ["jupyter", "kernel", "gretl", "hansl", "econometrics"]
 classifiers = [
     "Framework :: Jupyter",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: BSD License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "metakernel>=0.30.0",
+    "metakernel>=1.0.7",
     "ipykernel>=6.0",
     "jupyter_client>=7.0",
     "pexpect>=4.8",
@@ -27,7 +29,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "jupyter_kernel_test", "Pillow"]
+test = ["pytest", "jupyter_kernel_test", "Pillow", "psutil"]
 
 [project.urls]
 Homepage = "https://github.com/atecon/gretl_kernel"
