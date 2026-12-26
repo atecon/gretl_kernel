@@ -237,10 +237,10 @@ register the kernel, and run the test suites from the repository root:
 python -m pip install ".[test]"
 python -m gretl_kernel.install --sys-prefix
 python -m unittest discover -s tests -v
-python e2e_transport.py
-python e2e_test.py
-python e2e_lifecycle.py
-python e2e_interrupt.py
+python tests/e2e/e2e_transport.py
+python tests/e2e/e2e_test.py
+python tests/e2e/e2e_lifecycle.py
+python tests/e2e/e2e_interrupt.py
 ```
 
 The same commands can be used in PowerShell. These tests cover the

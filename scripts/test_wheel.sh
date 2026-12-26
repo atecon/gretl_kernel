@@ -1,46 +1,33 @@
-# Test an installed gretl_kernel wheel on native Windows (PowerShell 7).
-# Usage: ./test_wheel.ps1 -Wheel WHEEL -Sdist SDIST
-[CmdletBinding()]
-param(
-    [Parameter(Mandatory = $true)][string]$Wheel,
-    [Parameter(Mandatory = $true)][string]$Sdist,
-    [string]$Python = "python",
-    [string]$ExpectedSha256 = "",
-    [switch]$KeepTemp
-)
+#!/usr/bin/env bash
+# Test an installed gretl_kernel wheel on Linux or macOS.
+# Usage: ./scripts/test_wheel.sh WHEEL SDIST
+# Optional: PYTHON=python3.12 EXPECTED_SHA256=... KEEP_TEMP=1
+set -euo pipefail
 
-$ErrorActionPreference = "Stop"
-# Handle native exit codes explicitly, including on PS7 versions with
-# PSNativeCommandUseErrorActionPreference enabled.
-$PSNativeCommandUseErrorActionPreference = $false
+if [[ $# -ne 2 ]]; then
+    echo "Usage: $0 WHEEL SDIST" >&2
+    exit 2
+fi
 
-function Invoke-TestPython {
-    param([string]$Exe, [string[]]$ArgList)
-    & $Exe @ArgList
-    if ($LASTEXITCODE -ne 0) {
-        throw "Python failed (exit $LASTEXITCODE): $($ArgList -join ' ')"
-    }
+base_python="${PYTHON:-python3}"
+wheel="$("$base_python" -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$1")"
+sdist="$("$base_python" -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$2")"
+work="$(mktemp -d)"
+cleanup() {
+    if [[ "${KEEP_TEMP:-0}" == 1 ]]; then
+        printf 'Test directory retained: %s\n' "$work"
+    else
+        rm -rf -- "$work"
+    fi
 }
+trap cleanup EXIT
 
-$Wheel = (Resolve-Path -LiteralPath $Wheel).Path
-$Sdist = (Resolve-Path -LiteralPath $Sdist).Path
-$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop |
-    Select-Object -First 1).Source
-$work = Join-Path ([System.IO.Path]::GetTempPath()) ("gretl-release-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $work | Out-Null
-$envNames = @("PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE", "JUPYTER_PATH")
-$previous = @{}
-foreach ($name in $envNames) {
-    $previous[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
-}
-$pushed = $false
-try {
-    [Environment]::SetEnvironmentVariable("PYTHONPATH", $null, "Process")
-    [Environment]::SetEnvironmentVariable("PYTHONHOME", $null, "Process")
-    $env:PYTHONNOUSERSITE = "1"
+# Don't inherit a local source tree or Python home from the caller.
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
 
-    # Extract the test suite only, not the importable package source.
-    $extract = @'
+# Extract the test suite only, not the importable package source.
+"$base_python" - "$wheel" "$sdist" "$work" "${EXPECTED_SHA256:-}" <<'PY_EXTRACT'
 import hashlib
 import pathlib
 import sys
@@ -56,8 +43,8 @@ if expected and actual != expected:
 print("sdist SHA-256:", hashlib.sha256(sdist.read_bytes()).hexdigest(), flush=True)
 
 scripts = (
-    "e2e_test.py", "e2e_transport.py",
-    "e2e_lifecycle.py", "e2e_interrupt.py",
+    "tests/e2e/e2e_test.py", "tests/e2e/e2e_transport.py",
+    "tests/e2e/e2e_lifecycle.py", "tests/e2e/e2e_interrupt.py",
 )
 with zipfile.ZipFile(wheel) as z, tarfile.open(sdist, "r:gz") as t:
     metadata = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
@@ -93,22 +80,16 @@ with zipfile.ZipFile(wheel) as z, tarfile.open(sdist, "r:gz") as t:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(t.extractfile(member).read())
 print("Extracted test files:", len(names), flush=True)
-'@
-    # The here-string is ASCII and Python reads it from standard input.
-    $extract | & $Python - $Wheel $Sdist $work $ExpectedSha256
-    if ($LASTEXITCODE -ne 0) { throw "Distribution validation failed" }
+PY_EXTRACT
 
-    Invoke-TestPython $Python @("-m", "venv", (Join-Path $work "venv"))
-    $testPython = Join-Path $work "venv\Scripts\python.exe"
-    $env:JUPYTER_PATH = Join-Path $work "venv\share\jupyter"
-    Push-Location -LiteralPath $work
-    $pushed = $true
-
-    Invoke-TestPython $testPython @("-m", "pip", "install", "${Wheel}[test]")
-    Invoke-TestPython $testPython @("-m", "pip", "check")
-    Invoke-TestPython $testPython @("-m", "gretl_kernel.install", "--sys-prefix")
-
-    $verify = @'
+"$base_python" -m venv "$work/venv"
+test_python="$work/venv/bin/python"
+export JUPYTER_PATH="$work/venv/share/jupyter"
+cd "$work"
+"$test_python" -m pip install "$wheel[test]"
+"$test_python" -m pip check
+"$test_python" -m gretl_kernel.install --sys-prefix
+"$test_python" - <<'PY_VERIFY'
 import os
 import pathlib
 import platform
@@ -132,25 +113,10 @@ if os.path.normcase(os.path.abspath(ks.argv[0])) != os.path.normcase(os.path.abs
     raise SystemExit("ERROR: kernelspec points to another interpreter")
 if ks.interrupt_mode != ("message" if os.name == "nt" else "signal"):
     raise SystemExit("ERROR: unexpected interrupt mode")
-'@
-    $verify | & $testPython -
-    if ($LASTEXITCODE -ne 0) { throw "Installed kernel validation failed" }
+PY_VERIFY
 
-    Invoke-TestPython $testPython @("-m", "unittest", "discover", "-s", "tests", "-v")
-    foreach ($script in @("e2e_transport.py", "e2e_test.py", "e2e_lifecycle.py", "e2e_interrupt.py")) {
-        Invoke-TestPython $testPython @($script)
-    }
-    Write-Host "`nPASS: all release test suites completed successfully."
-}
-finally {
-    if ($pushed) { Pop-Location }
-    foreach ($name in $envNames) {
-        [Environment]::SetEnvironmentVariable($name, $previous[$name], "Process")
-    }
-    if ($KeepTemp) {
-        Write-Host "Test directory retained: $work"
-    }
-    else {
-        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Continue
-    }
-}
+"$test_python" -m unittest discover -s tests -v
+for script in tests/e2e/e2e_transport.py tests/e2e/e2e_test.py tests/e2e/e2e_lifecycle.py tests/e2e/e2e_interrupt.py; do
+    "$test_python" "$script"
+done
+printf '\nPASS: all release test suites completed successfully.\n'
